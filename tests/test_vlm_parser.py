@@ -54,6 +54,31 @@ def test_sends_the_image_to_the_configured_model_and_builds_udr(page_file, monke
 
 
 @respx.mock
+def test_design_prompt_is_opt_in_on_the_same_qwen_channel(page_file, monkeypatch):
+    import json
+
+    from app.config import load_parsers
+    from app.parsers.vlm_ocr import _PROMPT
+
+    monkeypatch.setenv("DASHSCOPE_API_KEY", "sk-test")
+    route = respx.post(
+        "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions"
+    ).mock(return_value=_reply("正文"))
+    cfg = load_parsers()["parsers"]["vlm-qwen-design"]
+    assert cfg.type == "cloud_vlm" and cfg.provider == "vision-qwen"
+    assert "版权" in cfg.ocr_prompt and "使用说明" in cfg.ocr_prompt
+
+    _make("vlm-qwen-design").parse(page_file)
+    _make("vlm-qwen").parse(page_file)
+    design, normal = [json.loads(call.request.read()) for call in route.calls]
+    assert design["model"] == normal["model"]
+    image, prompt = design["messages"][0]["content"]
+    assert image["type"] == "image_url"
+    assert prompt == {"type": "text", "text": cfg.ocr_prompt}
+    assert normal["messages"][0]["content"] == [{"type": "text", "text": _PROMPT}, image]
+
+
+@respx.mock
 def test_each_parser_name_drives_its_own_configured_channel(page_file, monkeypatch):
     """The three names are one class; the model behind each comes from config."""
     monkeypatch.setenv("DEEPSEEK_API_KEY", "sk-ds")

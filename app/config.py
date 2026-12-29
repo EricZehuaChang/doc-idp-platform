@@ -32,6 +32,7 @@ class ParserCfg(BaseModel):
     # cloud_vlm only: which providers.yaml channel this parser drives, so
     # swapping the model behind a parser is a config edit, not a release
     provider: str | None = None
+    ocr_prompt: str = Field(default="", max_length=2000)  # opt-in cloud_vlm transcription
     for_: str | None = None
     # Human-readable blurb shown in the skill editor picker (hover/option text)
     description: str | None = None

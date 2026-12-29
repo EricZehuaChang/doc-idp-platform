@@ -43,6 +43,7 @@ _PROMPT = (
 
 
 @registry.register("parser", "vlm-qwen")
+@registry.register("parser", "vlm-qwen-design")
 @registry.register("parser", "vlm-deepseek")
 @registry.register("parser", "vlm-glm")
 @registry.register("parser", "vlm-deepseek-pro")
