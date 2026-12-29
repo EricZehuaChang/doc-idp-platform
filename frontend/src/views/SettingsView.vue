@@ -336,12 +336,16 @@
             <td class="code">{{ p.name }} <span v-if="p.active" class="state ok">{{ $t('settings.default') }}</span></td>
             <td><span class="ch-status" :title="statusTitle(p.status)" :data-testid="`status-${p.name}`">
               <span class="dot" :class="p.status?.state || 'untested'" aria-hidden="true"></span>{{ statusLabel(p.status) }}</span></td>
-            <td class="dim">{{ p.model }}</td>
+            <td class="dim">{{ p.model }}
+              <template v-if="p.name === 'mineru-cloud'">
+                <br /><a href="https://mineru.net/apiManage/token" target="_blank" rel="noopener noreferrer">{{ $t('settings.mineru_token') }}</a>
+              </template>
+            </td>
             <td>{{ p.platform_key ? "✓" : "—" }}</td>
             <td>
               <span v-if="p.byok_set" class="state ok">{{ $t('settings.configured') }}</span>
               <input v-else v-model="keyDrafts[p.name]" type="password"
-                     :placeholder="$t('settings.paste_api_key')" class="key-in" />
+                     :placeholder="p.name === 'mineru-cloud' ? $t('settings.mineru_paste') : $t('settings.paste_api_key')" class="key-in" />
             </td>
             <td><div class="row-ops">
               <button :disabled="testingName === p.name" @click="testBuiltin(p.name)">

@@ -5,9 +5,12 @@ returns has_password instead of any echo.
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, EmailStr
 
+from app.config import ProviderCfg, load_providers
 from app.db import session_factory
 from app.models import AuditLog, PlatformSetting
 from app.notify import mailer
+from app.parsers import mineru_cloud
+from app.parsers.base import ParserUnavailable
 from app.tenancy import current_actor, current_tenant, has_role
 
 router = APIRouter(prefix="/api/v1/settings", tags=["settings"])
@@ -302,15 +305,19 @@ async def put_oidc(body: OidcBody):
 
 # —— tenant BYOK provider keys (§11.10): bring-your-own model key per tenant ——
 
+def _key_channels() -> dict[str, ProviderCfg]:
+    """The parser has a tenant key, but is never a chat/extraction provider."""
+    return {**load_providers()["providers"], mineru_cloud.NAME: ProviderCfg(
+        name=mineru_cloud.NAME, model="MinerU 精准解析 · VLM", base_url=mineru_cloud.API)}
+
+
 @router.get("/providers")
 async def list_providers():
     """Provider inventory for the BYOK page: platform key presence (env) and
     whether this tenant has brought its own. Never returns key material."""
     import os
 
-    from app.config import load_providers
     from app.extraction import byok
-
     from app.extraction import channel_status
 
     _require_admin()
@@ -321,7 +328,7 @@ async def list_providers():
         statuses = await channel_status.load(s, tenant)
     cfg = load_providers()
     out = []
-    for name, p in cfg["providers"].items():
+    for name, p in _key_channels().items():
         env_key = bool(p.api_key_env and os.environ.get(p.api_key_env))
         byok_set = byok.has_key(tenant, name)
         fp = channel_status.builtin_fingerprint(p, env_key, byok_set)
@@ -343,12 +350,11 @@ async def test_provider(name: str):
     import os
     import time
 
-    from app.config import load_providers
     from app.extraction import byok, channel_status
     from app.extraction.provider_client import ProviderError, chat_json, resolve_provider
 
     _require_admin()
-    p = load_providers()["providers"].get(name)
+    p = _key_channels().get(name)
     if p is None:
         raise HTTPException(404, f"unknown provider: {name}")
     tenant = current_tenant()
@@ -358,18 +364,25 @@ async def test_provider(name: str):
     env_key = bool(p.api_key_env and os.environ.get(p.api_key_env))
     byok_set = byok.has_key(tenant, name)
     fp = channel_status.builtin_fingerprint(p, env_key, byok_set)
-    provider = resolve_provider(name)
     started = time.monotonic()
     error = ""
     data = usage = None
-    if p.api_key_env and not provider["api_key"]:
-        error = "该通道没有可用的 API Key（平台未配置，本租户也没有自带）"
-    else:
+    if name == mineru_cloud.NAME:
         try:
-            data, usage = await asyncio.to_thread(chat_json, _TEST_MESSAGES, provider,
-                                                  timeout=45.0, retries=0)
-        except ProviderError as e:
-            error = f"调用失败：{str(e)[:300]}"
+            await asyncio.to_thread(mineru_cloud.MinerUCloudParser().check_connection)
+            data, usage = {"message": "已获上传授权，未上传文档"}, {}
+        except ParserUnavailable as exc:
+            error = str(exc)
+    else:
+        provider = resolve_provider(name)
+        if p.api_key_env and not provider["api_key"]:
+            error = "该通道没有可用的 API Key（平台未配置，本租户也没有自带）"
+        else:
+            try:
+                data, usage = await asyncio.to_thread(chat_json, _TEST_MESSAGES, provider,
+                                                      timeout=45.0, retries=0)
+            except ProviderError as e:
+                error = f"调用失败：{str(e)[:300]}"
     latency = int((time.monotonic() - started) * 1000)
     async with sf() as s:
         status = await channel_status.record(s, tenant, name, fp, not error, latency,
@@ -387,14 +400,15 @@ class ByokBody(BaseModel):
 
 @router.put("/providers/{name}/key")
 async def put_byok(name: str, body: ByokBody):
-    from app.config import load_providers
     from app.extraction import byok, channel_status
 
     _require_admin()
-    if name not in load_providers()["providers"]:
+    if name not in _key_channels():
         raise HTTPException(404, f"unknown provider: {name}")
     if not body.api_key.strip():
         raise HTTPException(400, "api_key 不能为空")
+    if name == mineru_cloud.NAME and not all(33 <= ord(c) <= 126 for c in body.api_key.strip()):
+        raise HTTPException(400, "请仅粘贴 MinerU Token，无需 Bearer 前缀")
     tenant = current_tenant()
     sf = session_factory()
     async with sf() as s:
@@ -598,7 +612,6 @@ async def test_custom_provider(name: str):
 
     from app.extraction import channel_status, custom_providers
     from app.extraction.provider_client import ProviderError, chat_json
-    from app.parsers.base import ParserUnavailable
 
     _require_admin()
     tenant = current_tenant()

@@ -207,6 +207,7 @@
                 <p id="vision-first-hint" class="dim adv-note">{{ t('skillEditor.vision_first_hint') }}</p>
               </div>
             </details>
+            <p v-if="pkg.parser === 'mineru-cloud'" class="dim adv-note">{{ t('skillEditor.mineru_hint') }}</p>
           </section>
 
           <!-- —— 文档分类（高级模式，图05–11）: 文件构成 + 类别 + 分类模型。
@@ -291,7 +292,7 @@
               <button :class="{ on: mobilePane === 'sample' }" @click="mobilePane = 'sample'">{{ $t('skillEditor.sample') }}</button>
               <button :class="{ on: mobilePane === 'fields' }" @click="mobilePane = 'fields'">{{ $t('skillEditor.fields') }} {{ curFields.length }}</button>
             </nav>
-            <SamplePanel ref="samplePanel" :skill-code="isNew ? undefined : code"
+            <SamplePanel ref="samplePanel" :skill-code="isNew ? undefined : code" :parser="pkg.parser"
                          :boxes="fieldTrialBoxes" :active-key="activeFieldName" :stage-pages="fieldTrialPages"
                          :active-page="fieldActivePage" class="sample-col"
                          @select="selectFieldSample" @pick="pickFieldBox"
@@ -352,7 +353,7 @@
                 <GenerateFieldsPanel v-if="genPanel || !curFields.length"
                                      :key="`${activeCat?.id ?? 'standard'}:${activeSample?.id ?? ''}`"
                                      :sample-id="activeSample?.id" :sample-name="activeSample?.file_name"
-                                     :existing-count="curFields.length"
+                                     :existing-count="curFields.length" :parser="pkg.parser"
                                      @apply="applyGenerated" @close="genPanel = false" />
                 <div v-if="curFields.length" class="trial-banner" :class="{ stale: fieldTrialStale, failed: fieldTrialError }" role="status">
                   <span v-if="fieldTrialError">{{ fieldTrialError }}</span>
@@ -1417,7 +1418,7 @@ async function pgUpload(e: Event) {
   const input = e.target as HTMLInputElement;
   if (!input.files?.length) return;
   try {
-    await api.studioUploadSample(input.files[0], props.code);
+    await api.studioUploadSample(input.files[0], props.code, pkg.value?.parser);
     pgSamples.value = (await api.studioSamples(props.code)).samples;
     toast.ok(t('skillEditor.sample_uploaded'));
   } catch (err) {
@@ -2037,7 +2038,8 @@ function validPkg(): boolean {
     void nextTick(() => (missingName ? skillNameInput.value : skillCodeInput.value)?.focus());
     return false;
   }
-  if (!pkg.value.fields.length && pkg.value.skill_mode !== "advanced") {
+  const markdownOnly = pkg.value.kind === "layout" && pkg.value.include_markdown;
+  if (!pkg.value.fields.length && pkg.value.skill_mode !== "advanced" && !markdownOnly) {
     toast.error(t('skillEditor.define_at_least_one_field')); return false;
   }
   const checkFields = (fields: FieldSpec[]): boolean => {

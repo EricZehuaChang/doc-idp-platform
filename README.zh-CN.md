@@ -149,7 +149,7 @@ python run_dev.py
 | `IDP_MULTI_DOC_SPLIT` | `auto` | 多文档拆分：`auto` / `off` |
 | `IDP_PUBLIC_URL` | — | 邀请 / 找回邮件里的链接基址（公网部署必设） |
 
-模型密钥（BYOK，密钥只在环境变量，永不入库、不入 git）：
+平台模型密钥通过环境变量注入，租户自带的密钥由设置页加密保存，均不得提交到 Git。
 
 - `OPENAI_API_KEY` / `DASHSCOPE_API_KEY` / `DEEPSEEK_API_KEY` / `ZHIPU_API_KEY` / `IRUIDONG_API_KEY`
 - 离线档：`LOCAL_VLLM_BASE_URL` 指向自建 vLLM
@@ -157,6 +157,14 @@ python run_dev.py
 > ⚠️ **`IDP_SECRET_KEY` 禁止写入 env**：env 优先于平台持久化的密钥，一旦设置会把 SMTP 密码 / OIDC secret / 租户 BYOK 全部变成解不开的密文（见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §5）。
 
 模型通道、解析器、检测器分别在 [`configs/providers.yaml`](configs/providers.yaml)、[`configs/parsers.yaml`](configs/parsers.yaml)、[`configs/detectors.yaml`](configs/detectors.yaml) 中声明。
+
+### 使用 MinerU 官方精准解析
+
+1. 在 [MinerU 的 API 管理页](https://mineru.net/apiManage/token)创建 Token。由 IDP 管理员在「设置 → 模型通道与密钥」找到 `mineru-cloud`，粘贴 Token 原文并保存。测试连接会申请一个上传地址，不会上传文件。
+2. 只需要全文时，在「技能 → 从模板新建」选择「MinerU 全文转 Markdown」并发布。上传 PDF、JPG 或 PNG 后，在任务结果中导出 Markdown，或读取状态接口的 `files[].markdown`。模板不调用字段抽取模型。
+3. 需要抽取字段时，在技能「高级设置 → 解析器」选择 `mineru-cloud`，保存并发布。生成字段、分类和字段抽取可能单独产生模型费用。IDP 原有计费规则仍适用。
+
+仅处理允许上传至 MinerU 云端的原件。每个租户使用自己的 Token，离线部署禁用。单文件最多 200 MB、200 页。优先级额度按账号每天计算，超过后优先级降低，具体额度与限流以[官方接口说明](https://mineru.net/apiManage/docs)和账号提示为准。解析失败不会切到其他 OCR。要停用，请先切回原解析器并发布，再移除 Token。
 
 ## 测试
 

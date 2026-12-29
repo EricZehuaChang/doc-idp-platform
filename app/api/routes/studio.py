@@ -9,6 +9,7 @@ import json
 import uuid
 from datetime import timezone
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
@@ -45,7 +46,8 @@ async def _own_sample(s, sample_id: str) -> StudioSample:
 
 @router.post("/samples", status_code=201)
 async def upload_sample(file: UploadFile = File(...),
-                        skill_code: str | None = Form(default=None)):
+                        skill_code: str | None = Form(default=None),
+                        defer_parse: bool = Form(default=False)):
     """Upload one editor sample. Original is content-hash keyed; when a skill
     is given its pinned parser pre-parses a UDR and caches it alongside."""
     require_role("operator")()
@@ -68,7 +70,9 @@ async def upload_sample(file: UploadFile = File(...),
 
     pages: list[dict] = []
     parse_error = None
-    if skill_code:
+    # MinerU drafts defer until a run or field generation. Auto-routing at
+    # upload time would also send a scan to a different OCR service.
+    if skill_code and not defer_parse:
         try:
             pinned = None       # per-skill parser resolution happens in WP3 editor;
             udr = await asyncio.to_thread(parse_document, st.local_path(key), pinned)
@@ -169,6 +173,7 @@ class GenerateBody(BaseModel):
     sample_id: str | None = None
     description: str | None = None
     provider: str | None = None
+    parser: Literal["mineru-cloud"] | None = None
 
 
 @router.post("/generate-fields")
@@ -186,17 +191,23 @@ async def generate_fields(body: GenerateBody):
         sf = session_factory()
         async with sf() as s:
             row = await _own_sample(s, body.sample_id)
+            if body.parser:
+                from app.extraction import byok
+                await byok.warm(s, current_tenant(), force=True)
         st = get_storage()
         cache_key = f"studio/{current_tenant()}/{row.id}/udr.json"
-        if st.exists(cache_key):
+        if not body.parser and st.exists(cache_key):
             cached = json.loads(st.read_bytes(cache_key))
             pages = cached.get("pages", [])
             sample_text = cached.get("full_markdown", "")
         else:
             try:
                 udr = await asyncio.to_thread(parse_document,
-                                              st.local_path(row.storage_key), None)
+                                              st.local_path(row.storage_key), body.parser)
                 sample_text = udr.full_markdown or udr.full_text()
+                if body.parser:
+                    pages = [{"page_no": p.page_no, "width": p.width, "height": p.height}
+                             for p in udr.pages]
             except Exception as e:
                 raise HTTPException(422, detail={
                     "code": "sample_parse_failed",

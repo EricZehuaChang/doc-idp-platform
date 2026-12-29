@@ -1,0 +1,12 @@
+skill_code: mineru_markdown
+schema_version: 2
+name: MinerU 全文转 Markdown
+description: 将 PDF、JPG 或 PNG 原件上传到 MinerU 云端，返回全文 Markdown 和分页内容。请先在「模型通道与密钥」配置 mineru-cloud 的 Token。此模板不调用字段抽取模型。
+kind: layout
+include_markdown: true
+parser: mineru-cloud
+processing_mode: balanced
+skill_mode: standard
+fields: []
+review_policy:
+  mode: never

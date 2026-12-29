@@ -41,7 +41,7 @@ const { t } = useI18n();
 import { onBeforeUnmount, ref, watch } from "vue";
 import { api, type FieldSpec } from "../api";
 import { translateMessage } from "../i18n";
-const props = defineProps<{ sampleId?: string; sampleName?: string; existingCount: number }>();
+const props = defineProps<{ sampleId?: string; sampleName?: string; existingCount: number; parser?: string | null }>();
 const emit = defineEmits<{
   (e: "apply", fields: FieldSpec[], replaceAll: boolean, examples: Record<string, unknown>): void;
   (e: "close"): void;
@@ -55,7 +55,7 @@ const replaceAll = ref(false);
 const error = ref("");
 let generation = 0;
 function reset() { ++generation; generating.value = false; suggested.value = []; selected.value = []; examples.value = {}; error.value = ""; replaceAll.value = false; }
-watch(() => props.sampleId, reset);
+watch([() => props.sampleId, () => props.parser], reset);
 onBeforeUnmount(() => { ++generation; });
 const TYPE_KEYS: Record<string, string> = { string: "generateFieldsPanel.type_text", number: "fieldCard.type_number", date: "fieldCard.type_date", enum: "fieldCard.type_enum", table: "fieldCard.type_table" };
 const typeLabel = (type: string) => TYPE_KEYS[type] ? { key: TYPE_KEYS[type] } : type;
@@ -68,7 +68,10 @@ async function generate() {
   const request = ++generation;
   generating.value = true; error.value = "";
   try {
-    const result = await api.generateFields({ sample_id: props.sampleId || undefined, description: description.value.trim() || undefined });
+    const result = await api.generateFields({
+      sample_id: props.sampleId || undefined, description: description.value.trim() || undefined,
+      parser: props.parser === "mineru-cloud" ? props.parser : undefined,
+    });
     if (request !== generation) return;
     suggested.value = result.fields;
     examples.value = result.examples;

@@ -17,14 +17,15 @@ from app.billing import engine as billing
 from app.extraction.provider_client import ProviderError
 from app.db import session_factory
 from app.models import AuditLog, GoldenSample, Skill, SkillVersion, Transaction
-from app.parsers.base import UDR
+from app.parsers import mineru_cloud
+from app.parsers.base import UDR, ParserUnavailable
 from app.parsers.router import parse_document, resolve_pin
 from app import references
 from app.api.upload_limits import MAX_FILE_SIZE
 from app.skillengine import catalog, studio
 from app.skillengine.schema import SkillPackage, SkillPackageLoose
 from app.storage import get_storage
-from app.tenancy import current_actor, current_tenant
+from app.tenancy import current_actor, current_tenant, require_role
 
 
 async def _enforce_skill_seat(s, tenant: str) -> None:
@@ -69,12 +70,19 @@ async def _parse_upload_kept(up: UploadFile, tenant: str,
     if pinned:
         # a recognition engine picked as the skill's parser (2026-11-20) must
         # read the sample here too, or the dry run evaluates a different engine
-        from app.extraction import custom_providers
+        from app.extraction import byok, custom_providers
         async with session_factory()() as s:
             await custom_providers.warm(s, tenant)
+            if pinned == mineru_cloud.NAME:
+                await byok.warm(s, tenant, force=True)
         pinned, engine = resolve_pin(pinned, tenant)
-    return local, await asyncio.to_thread(parse_document, local, pinned,
-                                          *((engine,) if engine else ()))
+    try:
+        return local, await asyncio.to_thread(parse_document, local, pinned,
+                                              *((engine,) if engine else ()))
+    except ParserUnavailable as exc:
+        if pinned != mineru_cloud.NAME:
+            raise
+        raise HTTPException(502, str(exc)) from None
 
 
 class SkillCreate(BaseModel):
@@ -638,6 +646,8 @@ async def dry_run(file: UploadFile = File(...), package: str = Form(...),
                     "code": "reference_unavailable",
                     "message": f"引用的技能不可用：{e.skill_code}"})
     plist = [p.strip() for p in providers.split(",") if p.strip()]
+    if pkg.parser == mineru_cloud.NAME:
+        require_role("operator")()
     sample_path, udr = await _parse_upload_kept(file, current_tenant(), pkg.parser)
     await _warm_byok()
     runs = await asyncio.to_thread(studio.dry_run, udr, pkg, plist or None,
@@ -742,8 +752,10 @@ async def golden_check(skill_code: str, version: int):
                                        GoldenSample.tenant_id == tenant))).scalars().all()
     if not goldens:
         return {"samples": 0, "note": "no golden samples attached"}
-    await _warm_byok()
     pkg = SkillPackageLoose(**row.package)
+    if pkg.parser == mineru_cloud.NAME:
+        require_role("operator")()
+    await _warm_byok(pkg.parser)
     pin, engine = resolve_pin(pkg.parser, tenant)
 
     def _run():
@@ -755,7 +767,12 @@ async def golden_check(skill_code: str, version: int):
                   g.expected or {}) for g in goldens]
         return studio.golden_check(pkg, pairs)
 
-    return await asyncio.to_thread(_run)
+    try:
+        return await asyncio.to_thread(_run)
+    except ParserUnavailable as exc:
+        if pin != mineru_cloud.NAME:
+            raise
+        raise HTTPException(502, str(exc)) from None
 
 
 @router.post("/{skill_code}/versions/{version}/publish")
@@ -810,7 +827,7 @@ async def publish(skill_code: str, version: int):
     return {"skill_code": skill_code, "version": version, "status": "published"}
 
 
-async def _warm_byok() -> None:
+async def _warm_byok(parser: str | None = None) -> None:
     """Token-burning studio routes run extraction in worker threads — the
     tenant BYOK keys AND the console-registered custom channels must both be
     warm before entering sync land (§11.10): resolution there cannot await."""
@@ -818,5 +835,5 @@ async def _warm_byok() -> None:
     sf = session_factory()
     async with sf() as s:
         tenant = current_tenant()
-        await byok.warm(s, tenant)
+        await byok.warm(s, tenant, force=parser == mineru_cloud.NAME)
         await custom_providers.warm(s, tenant)

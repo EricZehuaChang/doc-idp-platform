@@ -727,6 +727,8 @@
     "default": "Default",
     "configured": "Configured",
     "paste_api_key": "Paste API Key",
+    "mineru_token": "Get a MinerU token ↗",
+    "mineru_paste": "Paste your tenant’s MinerU token",
     "remove": "Remove",
     "custom_model_channel": "Custom Model Channel",
     "add_models_beyond_the_platform_s_built_in_list": "Add models beyond the platform's built-in list: just enter a name, endpoint URL, and API Key. Once registered, they appear in the model dropdown of the skill editor. Keys are stored encrypted and never displayed. Ideal for trying new models or connecting to your own gateway.",
@@ -890,6 +892,7 @@
   "skillEditor": {
     "vision_first": "Extract from the original image",
     "vision_first_hint": "The first extraction sends the original image to the configured vision model. Image input counts toward model usage. If extraction fails or table cells appear missing, a reviewer checks the original.",
+    "mineru_hint": "This skill uploads the original PDF, JPG or PNG to MinerU and uses your tenant’s quota. Each file can be up to 200 MB and 200 pages. Set the token in Settings → Model Channels & Keys first.",
     "fields_per_record": "Fields per record",
     "please_switch_to_standard_extraction_and_configure_fields_first": "Please switch to Standard Extraction and configure fields first (fast_mode_requires_standard_fields)",
     "fast_mode_extracts_by_standard_fields_advanced_classification_settings": "Fast mode extracts by standard fields; advanced classification settings are retained but inactive",

@@ -22,7 +22,8 @@ from app.extraction.classifier import ClassificationError, plan_documents
 from app.extraction.pipeline import extract
 from app.integrations import webhooks
 from app.models import FileRecord, SkillVersion, Transaction
-from app.parsers.base import Page, UDR
+from app.parsers import mineru_cloud
+from app.parsers.base import Page, UDR, ParserUnavailable
 from app.parsers.router import escalate_if_tables_missing, parse_document, resolve_pin
 from app.skillengine.effective import category_subpackage
 from app.skillengine.schema import SkillPackage, SkillPackageLoose
@@ -182,6 +183,8 @@ async def _fast_parse(path: str, tenant: str,
     Returns (udr, page_images, route)."""
     from app.parsers import raster
     from app.parsers.router import parse_document
+    if parser_pin == mineru_cloud.NAME:
+        return await asyncio.to_thread(parse_document, path, parser_pin), None, parser_pin
     suffix = Path(path).suffix.lower()
     forced = _pinned_vision_provider(parser_pin)
     if (suffix == ".pdf" and not forced
@@ -239,6 +242,19 @@ async def parse_stage(file_id: str, parser_pin: str | None,
         # which the worker thread below cannot load
         from app.extraction import custom_providers
         await custom_providers.warm(s, tenant)
+        if parser_pin == mineru_cloud.NAME:
+            from app.auth import security
+            from app.extraction import byok
+            from app.tenancy import current_tenant
+            if current_tenant() != tenant:
+                raise ParserUnavailable("MinerU 租户上下文不匹配")
+            # Celery workers do not run FastAPI startup. Refresh for each job
+            # so revoking a token on the web process also stops worker uploads.
+            try:
+                security.get_secret()
+            except RuntimeError:
+                await security.resolve_secret_key(s)
+            await byok.warm(s, tenant, force=True)
     parser_pin, scan_engine = resolve_pin(parser_pin, tenant)
 
     fast = processing_mode == "fast"

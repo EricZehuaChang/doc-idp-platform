@@ -11,6 +11,10 @@ parsers:
     type: cloud_api
     base_url: https://open.bigmodel.cn/api/paas/v4
     api_key_env: ZHIPU_API_KEY
+  - name: mineru-cloud        # Explicit pin only. Token belongs to the current tenant.
+    type: cloud_api
+    base_url: https://mineru.net/api/v4
+    description: MinerU 精准解析 · 上传 PDF 或图片原件至 MinerU，需配置本租户 Token
   - name: ofd                 # OFD e-invoice/e-ticket: XBRL fast path -> text layer -> raster OCR fallback
     type: local
     for: ofd-eticket

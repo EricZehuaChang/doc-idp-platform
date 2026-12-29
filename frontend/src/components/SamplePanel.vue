@@ -48,6 +48,7 @@ type SampleRow = { id: string; file_name: string; skill_code: string | null; cre
 type PageDim = { page_no: number; width: number; height: number };
 const props = defineProps<{
   skillCode?: string;
+  parser?: string | null;
   boxes?: { key: string; label: string; page: number; bbox: number[] }[];
   activeKey?: string | null;
   activePage?: number;
@@ -121,7 +122,7 @@ async function upload(ev: Event) {
   uploading.value = true;
   emit("uploading", true);
   try {
-    const r = await api.studioUploadSample(file, code);
+    const r = await api.studioUploadSample(file, code, props.parser);
     if (!alive || code !== props.skillCode) return;
     if (!code) pendingIds.value.push(r.id);
     metadata.set(r.id, { pages: r.pages, parse_error: r.parse_error });

@@ -120,7 +120,7 @@ def validate(name: str, base_url: str, model: str) -> tuple[str, str, str]:
         raise CustomProviderError("通道名称不能为空")
     if len(name) > 64 or any(c.isspace() for c in name):
         raise CustomProviderError("通道名称需在 64 字符内且不含空格")
-    if name in load_providers()["providers"]:
+    if name == "mineru-cloud" or name in load_providers()["providers"]:
         raise CustomProviderError(f"名称 {name} 与平台内置通道重名，请换一个")
     if not base_url.startswith(("http://", "https://")):
         raise CustomProviderError("接口地址需以 http:// 或 https:// 开头")

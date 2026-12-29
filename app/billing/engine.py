@@ -88,12 +88,13 @@ async def load_config(s) -> dict:
 
 
 async def is_byok_tenant(s, tenant_id: str) -> bool:
-    """BYOK rate column applies when the tenant configured any provider key."""
+    """Only model keys qualify. A parser token must not discount every job."""
     row = (await s.execute(
         select(TenantSetting).where(TenantSetting.tenant_id == tenant_id,
                                     TenantSetting.key == "byok"))).scalar_one_or_none()
     return bool(row and any(
-        isinstance(v, dict) and v.get("api_key_enc") for v in (row.value or {}).values()))
+        isinstance(v, dict) and v.get("api_key_enc")
+        for name, v in (row.value or {}).items() if name != "mineru-cloud"))
 
 
 async def load_plans(s) -> dict:

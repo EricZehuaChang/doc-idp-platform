@@ -294,6 +294,7 @@ export interface SkillPackage {
   schema_version?: number;
   extraction_channel?: "model" | "rules_first";
   processing_mode?: "balanced" | "fast";
+  include_markdown?: boolean;
   vision_first?: boolean;
   skill_mode?: "standard" | "advanced";
   document_layout?: "single" | "mixed" | "same_type_independent" | "same_type_continuous";
@@ -723,13 +724,14 @@ export const api = {
     return reqForm<DetectResult>("/api/v1/detect", f);
   },
   // —— 9.15 WP3: skill studio samples + combined field generation ——
-  studioUploadSample: async (file: File, skillCode?: string, onProgress?: never) => {
+  studioUploadSample: async (file: File, skillCode?: string, parser?: string | null) => {
     if (file.size > DEFAULT_UPLOAD_LIMITS.max_size_mb * 1024 * 1024) {
       throw new LocalizedApiError({ key: "api.sample_too_large" });
     }
     const f = new FormData();
     f.append("file", file);
     if (skillCode) f.append("skill_code", skillCode);
+    if (parser === "mineru-cloud") f.append("defer_parse", "true");
     return reqForm<{ id: string; file_name: string; pages: {
       page_no: number; width: number; height: number }[];
       parse_error: string | null }>("/api/v1/studio/samples", f);
@@ -793,7 +795,7 @@ export const api = {
       "GET", `/api/v1/studio/reference-skills${exclude ? `?exclude=${exclude}` : ""}`),
   studioSampleFileUrl: (id: string) => `/api/v1/studio/samples/${id}/file`,
   generateFields: (body: { sample_id?: string; description?: string;
-                           provider?: string }) =>
+                           provider?: string; parser?: "mineru-cloud" }) =>
     req<{ fields: FieldSpec[]; examples: Record<string, string>;
           pages: { page_no: number; width: number; height: number }[];
           provider_used: string }>("POST", "/api/v1/studio/generate-fields", body),
