@@ -484,15 +484,14 @@ export class FetchBlobError extends Error {
 }
 
 /** authenticated binary fetch — <img>/pdf.js/anchor can't carry the Bearer */
-export async function fetchBlob(url: string,
-                                opts?: { signal?: AbortSignal }): Promise<Blob> {
+async function fetchBinary(url: string, signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { "X-Tenant-Id": "default" };
   if (session.token) headers["Authorization"] = `Bearer ${session.token}`;
-  const resp = await fetch(url, { headers, signal: opts?.signal });
+  const resp = await fetch(url, { headers, signal });
   if (resp.status === 401 && session.authRequired) {
     clearSession();
     window.location.hash = "#/login";
-    throw new Error(i18n.global.t("api.session-expired"));
+    throw new FetchBlobError(401, "", i18n.global.t("api.session-expired"));
   }
   if (!resp.ok) {
     // WP1: the API usually has something useful to say (original_missing, a
@@ -510,7 +509,20 @@ export async function fetchBlob(url: string,
     } catch { /* non-JSON body: keep the generic line */ }
     throw new FetchBlobError(resp.status, code, msg);
   }
-  return resp.blob();
+  return resp;
+}
+
+export async function fetchBlob(url: string, opts?: { signal?: AbortSignal }): Promise<Blob> {
+  return (await fetchBinary(url, opts?.signal)).blob();
+}
+
+export async function fetchImagePreview(url: string, signal: AbortSignal) {
+  const resp = await fetchBinary(url, signal);
+  const w = Number(resp.headers.get("X-Preview-Width"));
+  const h = Number(resp.headers.get("X-Preview-Height"));
+  const originalSize = Number.isSafeInteger(w) && w > 0 && Number.isSafeInteger(h) && h > 0
+    ? { w, h } : null;
+  return { blob: await resp.blob(), originalSize };
 }
 
 /** authenticated download-to-disk (export links) */

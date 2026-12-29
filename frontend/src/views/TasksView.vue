@@ -48,7 +48,7 @@
             </tr>
           </thead>
           <tbody v-if="rows.length">
-            <tr v-for="r in rows" :key="r.file_id" @mouseenter="prefetch(r)">
+            <tr v-for="r in rows" :key="r.file_id">
               <td class="dim nowrap">
                 <span class="stamp">{{ tsDate(r.created_at) }}</span>
                 <span class="stamp-time">{{ tsTime(r.created_at) }}</span>
@@ -245,7 +245,8 @@ import ApiCallHistory from "../components/ApiCallHistory.vue";
 import { useQuery, useQueryClient } from "@tanstack/vue-query";
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api, fetchBlob, type FileRow, type SkillInfo } from "../api";
+import { api, type FileRow, type SkillInfo } from "../api";
+import { warmPdfjs } from "../pdfjs";
 import AppModal from "../components/AppModal.vue";
 import EmptyState from "../components/EmptyState.vue";
 import PageHeader from "../components/PageHeader.vue";
@@ -573,6 +574,8 @@ const { data: files, isLoading } = useQuery({
   refetchInterval: 8_000,
 });
 const rows = computed<FileRow[]>(() => files.value?.data ?? []);
+watch(() => !showCalls.value && rows.value.some(r => /\.(pdf|docx?|xlsx?|pptx?)$/i.test(r.file_name)),
+  (needsPdf) => { if (needsPdf) warmPdfjs(); }, { immediate: true });
 const total = computed(() => files.value?.total ?? 0);
 const totalPages = computed(() => files.value?.total_pages ?? 1);
 
@@ -669,16 +672,6 @@ async function confirmDelete() {
  *  the same filtered page instead of a reset list (P09/P10). */
 function reviewLink(fileId: string) {
   return { path: `/review/${fileId}`, query: { back: route.fullPath } };
-}
-
-// hover prefetch (caching §9.0 layer ②): warm the original before Verify
-const prefetched = new Set<string>();
-function prefetch(r: FileRow) {
-  if (r.status !== "pending_verification" || prefetched.has(r.file_id)) return;
-  prefetched.add(r.file_id);
-  if (/\.(png|jpe?g|bmp|webp)$/i.test(r.file_name)) {
-    fetchBlob(api.downloadUrl(r.file_id)).catch(() => prefetched.delete(r.file_id));
-  }
 }
 
 const ts = (v: string | null) => v ? new Date(v).toLocaleString() : "-";

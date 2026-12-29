@@ -4,8 +4,11 @@ a missing converter or an unconvertible format answers 422 with a human message
 instead of leaving the review pane blank. Conversion itself is mocked — the
 real soffice round-trip is exercised against the dev machine's LibreOffice in
 manual verification."""
+import sys
+from io import BytesIO
 from pathlib import Path
 
+import pytest
 from httpx import ASGITransport, AsyncClient
 
 from app.api.routes import process as process_routes
@@ -54,6 +57,72 @@ async def test_pdf_preview_streams_the_original(tmp_path, monkeypatch):
             assert r.status_code == 200
             assert r.content == b"%PDF-1.4 fake"
             assert "immutable" in r.headers["cache-control"]
+
+
+async def test_compact_photo_preserves_geometry_original_and_visibility(tmp_path, monkeypatch):
+    from tests.test_delete_task import _client as auth_client, _headers, _seed_user
+    image = pytest.importorskip("PIL.Image")
+    source = image.effect_noise((2000, 1000), 64).convert("RGB")
+    exif = source.getexif()
+    exif[274] = 6  # portrait photo stored sideways
+    buf = BytesIO()
+    source.save(buf, "JPEG", quality=95, exif=exif)
+    original = buf.getvalue()
+    app = await auth_client(tmp_path, monkeypatch)
+    fid = await _seed(tmp_path, "photo.JPG", original)
+    path = f"/api/v1/files/{fid}"
+    async with app.router.lifespan_context(app):
+        admin = _headers(await _seed_user("admin@example.com", "admin"))
+        peer = _headers(await _seed_user("peer@example.com", "operator"))
+        other = _headers(await _seed_user("other@example.com", "tenant_admin", "other"))
+        ta = _headers(await _seed_user("ta@example.com", "tenant_admin"))
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            preview = path + "/preview?compact=true"
+            assert (await c.get(preview)).status_code == 401
+            for denied in (peer, other):
+                assert (await c.get(preview, headers=denied)).status_code == 404
+            for actor, policy in ((admin, "immutable"), (ta, "no-cache")):
+                r = await c.get(preview, headers=actor)
+                assert r.status_code == 200 and len(r.content) < len(original)
+                assert r.headers["content-type"] == "image/jpeg"
+                assert r.headers["x-preview-width"] == "1000"
+                assert r.headers["x-preview-height"] == "2000"
+                assert "private" in r.headers["cache-control"] and policy in r.headers["cache-control"]
+                assert "Authorization" in r.headers["vary"]
+                with image.open(BytesIO(r.content)) as result:
+                    assert result.size == (800, 1600) and not result.getexif()
+            for suffix in ("/preview", "/download"):
+                r = await c.get(path + suffix, headers=admin)
+                assert r.content == original and "x-preview-width" not in r.headers
+            assert (tmp_path / "photo.JPG").read_bytes() == original
+            assert not (tmp_path / "preview").exists()
+
+
+async def test_compact_preview_falls_back_to_the_original(tmp_path, monkeypatch):
+    image = pytest.importorskip("PIL.Image")
+    small, alpha, animated = BytesIO(), BytesIO(), BytesIO()
+    image.new("RGB", (25, 25)).save(small, "PNG")
+    image.new("RGBA", (400, 400)).save(alpha, "PNG", compress_level=0)
+    frame = image.effect_noise((512, 512), 60)
+    frame.save(animated, "PNG", save_all=True, append_images=[frame.transpose(image.Transpose.FLIP_LEFT_RIGHT)])
+    assert min(len(alpha.getvalue()), len(animated.getvalue())) > 200 * 1024
+    app = await _client(tmp_path, monkeypatch)
+    async with app.router.lifespan_context(app):
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+            for name, blob in [("small.png", small.getvalue()), ("alpha.png", alpha.getvalue()),
+                               ("animated.png", animated.getvalue()), ("bad.jpg", b"!" * 210000),
+                               ("doc.pdf", b"%PDF-1.4")]:
+                fid = await _seed(tmp_path, name, blob)
+                r = await c.get(f"/api/v1/files/{fid}/preview?compact=true")
+                assert r.status_code == 200 and r.content == blob
+                assert "x-preview-width" not in r.headers and "x-preview-height" not in r.headers
+            fid = await _seed(tmp_path, "gone.jpg", None)
+            r = await c.get(f"/api/v1/files/{fid}/preview?compact=true")
+            assert r.status_code == 404 and r.json()["detail"]["code"] == "original_missing"
+            fid = await _seed(tmp_path, "missing-lib.png", alpha.getvalue())
+            monkeypatch.setitem(sys.modules, "PIL", None)
+            r = await c.get(f"/api/v1/files/{fid}/preview?compact=true")
+            assert r.status_code == 200 and r.content == alpha.getvalue()
 
 
 async def test_office_preview_without_soffice_is_a_human_422(tmp_path, monkeypatch):

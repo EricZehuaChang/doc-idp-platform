@@ -29,7 +29,7 @@
       </div>
       <div class="doc-body">
         <DocStage ref="stage" :src="api.downloadUrl(detail.file_id)" :file-name="detail.file_name"
-                  :preview-src="previewSrc"
+                  :preview-src="previewSrc" :image-preview-src="api.previewUrl(detail.file_id) + '?compact=true'"
                   :pages="detail.pages" :active-box="activeBox" :active-page="activePage"
                   :annotate="annotate" :regions="sealRegions"
                   :boxes="stageBoxes" :active-key="activeKey"
@@ -369,7 +369,7 @@ const detectSupported = computed(() =>
   !!detail.value && /\.(pdf|png|jpe?g|bmp|webp)$/i.test(detail.value.file_name));
 
 // Office originals render through the server's converted PDF (需求3: Doc 格式
-// 预览); PDF/images stream as-is and need no second URL
+// 预览). Only image reviews opt into a smaller first view.
 const OFFICE_PREVIEW = /\.(docx?|xlsx?|pptx?)$/i;
 const previewSrc = computed(() =>
   detail.value && OFFICE_PREVIEW.test(detail.value.file_name)

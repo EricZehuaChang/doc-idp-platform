@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import uuid
+from io import BytesIO
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile
@@ -41,6 +42,7 @@ _MAX_FILES = 10                    # limits aligned with Insavlo v1.2.6
 # cached per file_id (storage is content-hash immutable). ——
 _OFFICE_PREVIEW = {".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx"}
 _preview_lock = asyncio.Lock()
+_image_slots = asyncio.Semaphore(2)
 
 
 class PreviewConvertError(RuntimeError):
@@ -357,7 +359,7 @@ def _preview_headers() -> dict[str, str]:
 async def download(file_id: str, save: bool = False):
     """Original file stream — the left pane of the dual-screen review UI.
 
-    R4 (2026-09-22): the viewer and hover prefetch fetch this same URL, so only
+    R4 (2026-09-22): the viewer also uses this URL, so only
     an explicit save (``?save=1``, the 下载原件 buttons) is an audited download;
     viewing stays cacheable and out of the operation log."""
     from fastapi.responses import FileResponse
@@ -383,16 +385,47 @@ async def download(file_id: str, save: bool = False):
                             filename=f.file_name, headers=_preview_headers())
 
 
+def _compact_image(path: Path) -> tuple[bytes, int, int] | None:
+    """Best-effort preview, never persist derivatives or use them for recognition."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return None
+    try:
+        length = path.stat().st_size
+        if not 200 * 1024 <= length <= 32 * 1024 * 1024:
+            return None
+        with Image.open(path, formats=("JPEG", "PNG", "BMP", "WEBP")) as img:
+            width, height = img.size
+            if (width * height > 32_000_000 or getattr(img, "is_animated", False)
+                    or "A" in img.getbands() or "transparency" in img.info):
+                return None
+            # Keep the same upright pixel grid as a browser decoding the original.
+            if img.getexif().get(274) in (5, 6, 7, 8):
+                width, height = height, width
+            img.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+            upright = ImageOps.exif_transpose(img).convert("RGB")
+            out = BytesIO()
+            upright.save(out, "JPEG", quality=82)
+            if out.tell() < length:
+                return out.getvalue(), width, height
+    except (Image.DecompressionBombError, OSError, ValueError, SyntaxError, OverflowError):
+        # Unsupported or damaged images must still be downloadable as-is.
+        return None
+    return None
+
+
 @router.get("/files/{file_id}/preview")
-async def preview(file_id: str):
+async def preview(file_id: str, compact: bool = False):
     """Renderable original for the review left pane (需求3: 对照原件加载不出来,
-    Doc 格式不支持预览). PDFs and images stream as-is; Office files (.doc/.docx/
-    .xls/.xlsx/.ppt/.pptx) are converted to PDF via LibreOffice and cached.
+    Doc 格式不支持预览). PDFs and images stream as-is unless compact=true returns
+    a smaller JPEG with original dimensions in X-Preview-Width and X-Preview-Height.
+    Office files are converted to PDF via LibreOffice and cached.
     Formats with no converter (e.g. OFD) answer 422 — the UI falls back to the
     download link instead of showing a blank pane. WP1: a row whose original is
     missing answers 404 original_missing; an Office file may still serve its
     converted cache, and LibreOffice never runs against a nonexistent source."""
-    from fastapi.responses import FileResponse
+    from fastapi.responses import FileResponse, Response
 
     sf = session_factory()
     async with sf() as s:
@@ -412,8 +445,15 @@ async def preview(file_id: str):
         return FileResponse(st.local_path(cached_key), filename=f"{stem}.pdf",
                             headers=headers)
     if suffix in (".pdf", ".png", ".jpg", ".jpeg", ".bmp", ".webp"):
-        return FileResponse(st.local_path(f.storage_path),
-                            filename=f"{stem}{suffix}", headers=headers)
+        path = st.local_path(f.storage_path)
+        if compact and suffix != ".pdf":
+            async with _image_slots:
+                result = await asyncio.to_thread(_compact_image, Path(path))
+            if result is not None:
+                jpeg, width, height = result
+                headers.update({"X-Preview-Width": str(width), "X-Preview-Height": str(height)})
+                return Response(jpeg, media_type="image/jpeg", headers=headers)
+        return FileResponse(path, filename=f"{stem}{suffix}", headers=headers)
     if suffix not in _OFFICE_PREVIEW:
         raise HTTPException(422, f"{suffix} 格式暂不支持原件预览，请下载原件查看")
     if has_cache:

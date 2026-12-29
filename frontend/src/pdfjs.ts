@@ -11,6 +11,7 @@ import workerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 export type PdfjsModule = typeof import("pdfjs-dist");
 
 let pdfjsPromise: Promise<PdfjsModule> | null = null;
+let workerWarmup: Promise<void> | undefined;
 
 // Side-car assets that pdf.js 6 fetches at runtime, served by the
 // pdfjs-assets plugin in vite.config.ts. `wasmUrl` is the important one:
@@ -28,15 +29,31 @@ export const PDFJS_ASSETS = {
   iccUrl: `${base}iccs/`,
 } as const;
 
+/** Only warm public code. Never request a user's document from the ledger. */
+export function warmPdfjs(): void {
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  if (pdfjsPromise || connection?.saveData) return;
+
+  // The worker has a versioned URL. Finish filling the browser cache before
+  // pdf.js starts its own Worker, even if a review opens during the warmup.
+  workerWarmup ??= fetch(workerUrl, { mode: "same-origin", priority: "low" })
+    .then(async response => { if (response.ok) await response.arrayBuffer(); })
+    .catch(() => { /* pdf.js will request the worker normally */ });
+  void loadPdfjs().catch(() => { /* speculative import, retry on demand */ });
+}
+
 export function loadPdfjs(): Promise<PdfjsModule> {
   if (!pdfjsPromise) {
     const g = globalThis as Record<string, unknown>;
     if (String(g.process) === "[object process]") {
       try { delete g.process; } catch { /* frozen: pdf.js will warn but run */ }
     }
-    pdfjsPromise = import("pdfjs-dist").then((m) => {
+    pdfjsPromise = Promise.all([import("pdfjs-dist"), workerWarmup]).then(([m]) => {
       m.GlobalWorkerOptions.workerSrc = workerUrl;
       return m;
+    }).catch((error) => {
+      pdfjsPromise = null;
+      throw error;
     });
   }
   return pdfjsPromise;

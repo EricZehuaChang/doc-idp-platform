@@ -13,6 +13,10 @@
       <button :title="$t('docStage.actual_size_100')" @click="zoomOne()">1:1</button>
       <button :title="$t('docStage.reset_view_straighten_and_fit_page')" @click="resetView()">{{ $t('docStage.reset') }}</button>
       <span v-if="loading" class="hint load">{{ $t('docStage.loading_original') }}</span>
+      <button v-else-if="hasPreview" class="hint load" :disabled="fetchingOriginal" @click="showOriginal">
+        {{ $t(fetchingOriginal ? 'docStage.loading_full_image'
+          : originalFailed ? 'docStage.retry_full_image' : 'docStage.full_image') }}
+      </button>
     </div>
 
     <!-- load failed: say why and offer the two ways out, instead of a blank pane.
@@ -58,7 +62,7 @@
            :data-page="1" :style="pageBoxStyle(1)"
            @pointerdown="down($event, 1)" @pointermove="move" @pointerup="up">
         <div class="page-inner" :style="innerStyle(1)">
-          <img v-if="imgUrl" :src="imgUrl" @load="onImgLoad" draggable="false" />
+          <img v-if="imgUrl" :src="imgUrl" draggable="false" />
           <svg v-if="ready && pageDim(1)" class="overlay"
                :viewBox="`0 0 ${pageDim(1)!.width} ${pageDim(1)!.height}`"
                preserveAspectRatio="none">
@@ -138,7 +142,7 @@ import { I18nT } from "vue-i18n";
 // documentGeometry.ts (rotated bounding box × zoom); zoom/rotate transform the
 // page content, never the toolbar/rail, and fit-to-page is the default.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { downloadFile, fetchBlob, FetchBlobError, type RegionOverlay } from "../api";
+import { downloadFile, fetchBlob, fetchImagePreview, FetchBlobError, type RegionOverlay } from "../api";
 import { loadPdfjs, PDFJS_ASSETS, type PdfjsModule } from "../pdfjs";
 import { fitScale, normRotation, rotatedSize, rotatedTranslate, viewToUdr,
          type Rotation } from "../documentGeometry";
@@ -164,6 +168,7 @@ const props = defineProps<{
   /** server-converted PDF for Office originals (需求3): when set, the stage
    *  renders this instead of `src`, which stays the download target */
   previewSrc?: string;
+  imagePreviewSrc?: string;
   compact?: boolean;
   fitWidth?: boolean;
 }>();
@@ -219,7 +224,7 @@ function contentDim(no: number): { w: number; h: number } | null {
     const p = props.pages.find((x) => x.page_no === 1);
     return p && p.width > 0 ? { w: p.width, h: p.height } : null;
   }
-  const v = pdfPages.value.find((x) => x.no === no);
+  const v = pdfPages.value[no - 1];
   return v ? { w: v.w, h: v.h } : null;
 }
 
@@ -275,7 +280,7 @@ onMounted(() => {
 function pageDim(no: number): { width: number; height: number } | null {
   const p = props.pages.find((x) => x.page_no === no);
   if (p && p.width > 0 && p.height > 0) return p;
-  const v = pdfPages.value.find((x) => x.no === no);
+  const v = pdfPages.value[no - 1];
   if (v) return { width: v.w, height: v.h };
   // last resort: seed the viewBox from the /detect raster dims — geometry-less
   // parses (OCR chain without page info) leave UDR pages at 0x0, which would
@@ -297,12 +302,47 @@ function rectOf(bbox: number[]) {
 // and pdf.js URL loading can't carry the Bearer token (401 under auth-on)
 const imgUrl = ref("");
 
-function onImgLoad(ev: Event) {
-  const img = ev.target as HTMLImageElement;
-  imgNatural.value = { w: img.naturalWidth, h: img.naturalHeight };
+const hasPreview = ref(false);
+const fetchingOriginal = ref(false);
+const originalFailed = ref(false);
+
+// Decode before replacing an existing preview. Both images occupy the same
+// original-pixel coordinate system, including after rotation or zoom.
+async function setImage(blob: Blob, seq: number, size?: { w: number; h: number } | null) {
+  if (seq !== renderSeq) return;
+  const img = new Image();
+  const url = URL.createObjectURL(blob);
+  try {
+    img.src = url;
+    await img.decode();
+    if (seq !== renderSeq) return;
+    if (imgUrl.value) URL.revokeObjectURL(imgUrl.value);
+    imgUrl.value = url;
+  } finally {
+    if (imgUrl.value !== url) URL.revokeObjectURL(url);
+  }
+  imgNatural.value = size ?? { w: img.naturalWidth, h: img.naturalHeight };
+  hasPreview.value = !!size;
   ready.value = true;
   if (fitMode.value) refit();
 }
+
+async function showOriginal() {
+  if (!hasPreview.value || fetchingOriginal.value) return;
+  const seq = renderSeq;
+  fetchingOriginal.value = true;
+  originalFailed.value = false;
+  try {
+    await setImage(await fetchBlob(props.src, { signal: loadAbort?.signal }), seq);
+  } catch {
+    if (seq === renderSeq) originalFailed.value = true;
+  } finally {
+    if (seq === renderSeq) fetchingOriginal.value = false;
+  }
+}
+watch([hasPreview, fitMode, zoom], ([preview, fit, z], [, , oldZoom]) => {
+  if (preview && !fit && (z > oldZoom || z >= 1)) void showOriginal();
+});
 
 /** Did anything at all get painted? A document that renders 100% white is the
  *  signature of a decoder pdf.js could not load — it only logs a warning. */
@@ -324,15 +364,24 @@ let renderSeq = 0;
 // WP3: each load owns an AbortController — a superseded fetch dies outright
 // instead of resolving late and fighting the newer document for shared state
 let loadAbort: AbortController | null = null;
+let visiblePages: IntersectionObserver | null = null;
+let requestPage: ((no: number) => void) | undefined;
 
 async function renderPdf() {
   const seq = ++renderSeq;
   loadAbort?.abort();
   const abort = new AbortController();
   loadAbort = abort;
+  visiblePages?.disconnect();
+  requestPage = undefined;
   loadingTask?.destroy();
   loadingTask = null;
   pdfPages.value = [];
+  if (imgUrl.value) URL.revokeObjectURL(imgUrl.value);
+  imgUrl.value = "";
+  hasPreview.value = fetchingOriginal.value = originalFailed.value = false;
+  ready.value = false;
+  loading.value = false;
   imgNatural.value = null;
   pageErrors.value = {};
   loadError.value = "";
@@ -342,41 +391,57 @@ async function renderPdf() {
   loading.value = true;
   try {
     if (isImage.value) {
-      const blob = await fetchBlob(renderSrc.value, { signal: abort.signal });
-      if (seq !== renderSeq) return;          // superseded mid-fetch
-      const url = URL.createObjectURL(blob);
-      if (imgUrl.value) URL.revokeObjectURL(imgUrl.value);   // revoke only after a good fetch
-      imgUrl.value = url;
+      if (props.imagePreviewSrc) {
+        try {
+          const { blob, originalSize } = await fetchImagePreview(props.imagePreviewSrc, abort.signal);
+          await setImage(blob, seq, originalSize);
+          return;
+        } catch (e) {
+          if (abort.signal.aborted || (e instanceof FetchBlobError && e.status < 500)) throw e;
+          // A preview transport/decoding failure should not hide a readable original.
+        }
+      }
+      await setImage(await fetchBlob(renderSrc.value, { signal: abort.signal }), seq);
       return;
     }
-    const blob = await fetchBlob(renderSrc.value, { signal: abort.signal });
-    if (seq !== renderSeq) return;
-    const pdfjs = await loadPdfjs();
+    const [blob, pdfjs] = await Promise.all([
+      fetchBlob(renderSrc.value, { signal: abort.signal }), loadPdfjs(),
+    ]);
     if (seq !== renderSeq) return;
     const task = pdfjs.getDocument({ data: await blob.arrayBuffer(), ...PDFJS_ASSETS });
     if (seq !== renderSeq) { task.destroy(); return; }
     loadingTask = task;
     const doc = await task.promise;
     if (seq !== renderSeq) { task.destroy(); return; }
-    pdfPages.value = await Promise.all(
-      Array.from({ length: doc.numPages }, async (_, i) => {
-        const page = await doc.getPage(i + 1);
-        const vp = page.getViewport({ scale: 1 });
-        return { no: i + 1, w: vp.width, h: vp.height };  // zoom 1 == true 1:1 (points)
-      }));
+    // Reserve space using one page. Do not fetch every page's geometry before
+    // drawing. Mixed-size pages get their real dimensions as they enter view.
+    const first = Math.min(doc.numPages, Math.max(1, pendingPage.value || props.activePage || 1));
+    const initial = await doc.getPage(first);
     if (seq !== renderSeq) return;
+    const size = initial.getViewport({ scale: 1 });
+    pdfPages.value = Array.from({ length: doc.numPages }, (_, i) =>
+      ({ no: i + 1, w: size.width, h: size.height }));
     await nextTick();
-    if (fitMode.value) refit();            // first paint already fits
-    consumePendingPage();
+    if (seq !== renderSeq) return;
+    if (fitMode.value) refit();
+    const painted = new Set<number>();
+    const started = new Set<number>();
     let inked = false;
-    for (let i = 1; i <= doc.numPages; i++) {
-      if (seq !== renderSeq) return;       // stop painting after a newer load won
+    const paint = async (i: number) => {
+      if (seq !== renderSeq || started.has(i)) return;
       const canvas = canvases.get(i);
-      if (!canvas) continue;
-      // one bad page must not abort the rest of the document
+      if (!canvas) return;
+      started.add(i);
       try {
-        const page = await doc.getPage(i);
+        const page = i === first ? initial : await doc.getPage(i);
+        if (seq !== renderSeq) return;
         const base = page.getViewport({ scale: 1 });
+        const slot = pdfPages.value[i - 1];
+        if (slot.w !== base.width || slot.h !== base.height) {
+          slot.w = base.width;
+          slot.h = base.height;
+          if (fitMode.value && i === currentPageNo()) refit();
+        }
         const dpr = window.devicePixelRatio || 1;
         const vp = page.getViewport({ scale: dpr });
         canvas.width = vp.width;
@@ -388,13 +453,40 @@ async function renderPdf() {
         // hidden/background pages (preview panes, prefetch) — render would hang.
         await page.render({ canvas, canvasContext: canvas.getContext("2d")!, viewport: vp,
                             intent: "print" }).promise;
+        if (seq !== renderSeq) return;
         inked = inked || hasInk(canvas);
+        painted.add(i);
+        blankRender.value = !inked && painted.size === doc.numPages;
       } catch (e) {
         if (seq !== renderSeq) return;      // superseded: stop touching shared state
         pageErrors.value = { ...pageErrors.value, [i]: String((e as Error)?.message ?? e) };
       }
+    };
+    const target = Math.min(doc.numPages, Math.max(1, pendingPage.value || first));
+    pendingPage.value = null;
+    scrollPageIntoView(target, "start");
+    requestPage = (no) => { void paint(no); };
+    const firstPaint = paint(target);
+    if (typeof IntersectionObserver !== "undefined") {
+      visiblePages = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) void paint(Number((entry.target as HTMLElement).dataset.page));
+        }
+      }, { root: viewportEl.value, rootMargin: "200px 0px" });
+      viewportEl.value?.querySelectorAll(".page-wrap.pdf").forEach(el => visiblePages!.observe(el));
+    } else {
+      const root = viewportEl.value!;
+      const paintVisible = () => {
+        const bounds = root.getBoundingClientRect();
+        root.querySelectorAll<HTMLElement>(".page-wrap.pdf").forEach(el => {
+          const box = el.getBoundingClientRect();
+          if (box.bottom > bounds.top && box.top < bounds.bottom) void paint(Number(el.dataset.page));
+        });
+      };
+      root.addEventListener("scroll", paintVisible, { signal: abort.signal, passive: true });
+      paintVisible();
     }
-    if (seq === renderSeq) blankRender.value = doc.numPages > 0 && !inked;
+    await firstPaint;
   } finally {
     if (seq === renderSeq) loading.value = false;
   }
@@ -505,18 +597,11 @@ function scrollPageIntoView(no: number, block: "start" | "nearest") {
 // gotoPage before the document finishes loading: stash the target, consume it
 // once pages exist (nextTick used to beat the pdf.js fetch and drop the jump)
 const pendingPage = ref<number | null>(null);
-function consumePendingPage() {
-  if (pendingPage.value == null) return;
-  const no = pendingPage.value;
-  pendingPage.value = null;
-  scrollPageIntoView(no, "start");
-}
-
 /** Jump the document to a page (page-number rail + part switch, 需求5). */
 function gotoPage(no: number) {
-  const el = viewportEl.value?.querySelector(`[data-page="${no}"]`);
-  if (el) scrollPageIntoView(no, "start");
-  else pendingPage.value = no;
+  if (!requestPage) { pendingPage.value = no; return; }
+  requestPage(no);
+  scrollPageIntoView(no, "start");
 }
 defineExpose({ gotoPage });
 
@@ -524,6 +609,8 @@ defineExpose({ gotoPage });
 watch(() => [props.activeBox, props.activePage] as const, async () => {
   if (!props.activeBox || isImage.value) return;
   await nextTick();
+  if (!requestPage) { pendingPage.value = props.activePage; return; }
+  requestPage(props.activePage);
   scrollPageIntoView(props.activePage, "nearest");
 });
 
@@ -538,6 +625,8 @@ watch(() => [props.src, props.previewSrc] as const, () => {
 }, { immediate: true });
 
 onBeforeUnmount(() => {
+  ++renderSeq;
+  visiblePages?.disconnect();
   loadAbort?.abort();                    // an in-flight fetch must not settle late
   loadingTask?.destroy();
   ro?.disconnect();
@@ -592,6 +681,7 @@ onBeforeUnmount(() => {
 .page-inner { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 .page-inner img, .page-inner canvas { display: block; background: #fff;
   user-select: none; -webkit-user-drag: none; }
+.page-inner img { width: 100%; height: 100%; }
 .overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 /* Outline-only locations keep the source readable even when many table cells
    share the same OCR region. Per-box alpha fills accumulate into an opaque mask. */
