@@ -1,4 +1,4 @@
-"""Synthetic V1 only. Simulate the consumer of S4 scores, never change a task state."""
+"""Shared rules and aggregation. Only simulate() consumes synthetic V1 Q/O signals."""
 
 from __future__ import annotations
 

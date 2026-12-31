@@ -588,6 +588,10 @@
                 </div>
                 <p v-if="!pgVisibleDocs.length" class="dim">{{ $t('skillEditor.view_extraction_results_here_after_running') }}</p>
 
+                <OrderObservationPanel
+                  v-if="pgDetail?.s4 && pgDetail.run_id === pgCurrentRun && pgDetail.transaction_id === pgCurrentTxnId
+                    && pgCurrent && pgDetail.file_id === pgCurrent.file_id"
+                  :key="pgDetail.run_id" :report="pgDetail.s4" @locate="pgShowEvidence" />
                 <div class="pg-result-head">
                   <strong>{{ $t('skillEditor.extraction_results_output_format_json') }}</strong>
                   <span class="pg-tabs">
@@ -782,6 +786,8 @@ import { api, downloadFile, type Artifact, type CategorySpec,
          type DryRunEntry, type FieldCell,
          type FieldSpec, type SkillOptions, type SkillPackage, type TxnDocument } from "../api";
 import AppModal from "../components/AppModal.vue";
+import OrderObservationPanel from "../components/OrderObservationPanel.vue";
+import type { SourcePosition } from "../api";
 import DocStage from "../components/DocStage.vue";
 import FieldCard from "../components/FieldCard.vue";
 import GenerateFieldsPanel from "../components/GenerateFieldsPanel.vue";
@@ -1300,9 +1306,12 @@ const pgDetailError = ref("");
 const pgHistory = ref<{ run_id: string; sample_id: string; version: number;
                         status: string; duration_ms: number | null;
                         created_by: string; created_at: string }[]>([]);
-const pgDetail = ref<{ version: number; processing_mode: string; status: string;
-                       duration_ms: number | null; transaction_id: string;
-                       file_id: string | null } | null>(null);
+const pgDetail = ref<Awaited<ReturnType<typeof api.studioRun>> | null>(null);
+function pgShowEvidence(hit: SourcePosition) {
+  pgActiveField.value = null;
+  pgActivePage.value = hit.page;
+  pgActiveBox.value = hit.bbox;
+}
 const pgDocs = ref<TxnDocument[]>([]);
 const pgFiles = ref<{ file_id: string; file_name: string; status: string;
                       artifacts: Artifact[];

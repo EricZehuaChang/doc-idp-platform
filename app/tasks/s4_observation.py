@@ -5,6 +5,9 @@ import json
 import logging
 import re
 
+from app.parsers.base import UDR
+from app.verification.register import Register, reconcile_register
+from app.verification.studio import TextPolicy, assess
 from app.skillengine.schema import SkillPackageLoose
 from app.storage import get_storage
 from app.verification.ledger import Ledger, MAX_SNAPSHOT, encode_bundle
@@ -61,6 +64,11 @@ def _key(tenant: str, digest: str) -> str:
 def publish_snapshot(tenant: str, files: dict[str, str]) -> str:
     """Local operator command only. A new policy or CSV creates a different storage key."""
     ledger = Ledger.parse(files)
+    config = json.loads(files["policy.json"])
+    if "studio_register" in config:
+        Register.validate_python(config["studio_register"])
+    if "studio_text" in config:
+        TextPolicy.model_validate_json(files["policy.json"])
     payload = encode_bundle(files)
     if len(payload) > MAX_SNAPSHOT:
         raise ValueError("PO snapshot exceeds size limit")
@@ -93,7 +101,25 @@ def candidate(result: dict) -> dict[str, str]:
     return fields
 
 
-def observe(tenant: str, digest: str, result: dict, revision: int) -> dict:
+def _price_location(row: dict) -> dict | None:
+    hits = (row.get("$cells") or {}).get("Unit Price", {}).get("$hits") or []
+    if len(hits) != 1:
+        return None
+    hit = hits[0]
+    if not hit.get("page") or len(hit.get("bbox") or []) != 4:
+        return None
+    return dict(page=hit["page"], bbox=hit["bbox"])
+
+
+def observe(
+    tenant: str,
+    digest: str,
+    result: dict,
+    revision: int,
+    udr: UDR | None = None,
+    sample_id: str = "",
+    input_sha256: str = "",
+) -> dict:
     """Never expose individual historical transactions or modify the existing review gate."""
     summary = dict(mode="observe", snapshot=digest, result_revision=revision)
     try:
@@ -104,12 +130,26 @@ def observe(tenant: str, digest: str, result: dict, revision: int) -> dict:
         blob = storage.read_bytes(key)
         if hashlib.sha256(blob).hexdigest() != digest:
             raise ValueError("snapshot changed")
-        ledger = Ledger.parse(json.loads(blob))
-        report = reconcile(candidate(result), ledger)
+        files = json.loads(blob)
+        ledger = Ledger.parse(files)
+        fields = candidate(result)
+        rows = result.get("Line Items") or []
+        config = json.loads(files["policy.json"])
+        if "studio_register" in config:
+            for i, row in enumerate(rows):
+                fields[f"lines[{i}].line"] = str(row.get("Line") or "").strip()
+            register = Register.validate_python(config["studio_register"])
+            report, summary["linked"] = reconcile_register(
+                fields, ledger, register, sample_id, input_sha256
+            )
+        else:
+            report = reconcile(fields, ledger)
         # Only aggregates, never trade IDs, names or original ledger rows.
         lines = [
             dict(
                 path=r.path,
+                price=fields[r.path + ".price"],
+                location=_price_location(row),
                 history_n=r.history_n,
                 baseline=str(r.baseline) if r.baseline is not None else None,
                 **{
@@ -117,8 +157,26 @@ def observe(tenant: str, digest: str, result: dict, revision: int) -> dict:
                     for k, v in (("G", r.G), ("H", r.H), ("T", r.T), ("M", r.M), ("D", r.D))
                 },
             )
-            for r in report.rows
+            for r, row in zip(report.rows, rows, strict=True)
         ]
+        if udr is not None and "studio_text" in config:
+            try:
+                policy = TextPolicy.model_validate_json(files["policy.json"])
+                total = (result.get("Total") or {}).get("$value")
+                fields["total"] = str(total if total is not None else "").strip()
+                for i, row in enumerate(rows):
+                    value = row.get("Amount")
+                    fields[f"lines[{i}].amount"] = str(value if value is not None else "").strip()
+                summary["s5"] = assess(fields, udr, report, policy)
+            except Exception as exc:
+                log.warning("S5 observation unavailable (%s)", type(exc).__name__)
+                summary["s5"] = dict(
+                    missing=["S5_UNAVAILABLE"],
+                    final_route="manual",
+                    attempts=[],
+                    locations=[],
+                    flags=[],
+                )
         return dict(
             **summary,
             lines=lines,
@@ -126,7 +184,15 @@ def observe(tenant: str, digest: str, result: dict, revision: int) -> dict:
             flags=report.flags,
             missing=report.missing,
             header_M=float(report.header_M) if report.header_M is not None else None,
-            issues=[{"code": f.code, "path": f.path} for f in report.findings + report.gaps],
+            issues=[
+                {
+                    "code": f.code,
+                    "path": f.source.removeprefix("PO.")
+                    if f.code in {"SHIP_QTY", "BILL_PRICE"}
+                    else f.path,
+                }
+                for f in report.findings + report.gaps
+            ],
         )
     except Exception as exc:
         # A broken optional observation must not turn a successful extraction into a failure.

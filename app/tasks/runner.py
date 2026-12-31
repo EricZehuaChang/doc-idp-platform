@@ -586,7 +586,13 @@ async def _extract_one(file_id: str, udr: UDR, pkg: SkillPackage,
     observation = None
     if s4_snapshot:
         from app.tasks.s4_observation import observe
-        observation = await asyncio.to_thread(observe, tenant, s4_snapshot, result, f.result_revision)
+        observation = await asyncio.to_thread(
+            observe, tenant, s4_snapshot, result, f.result_revision, udr,
+            meta.get("s4_sample", ""), meta.get("s4_input_sha256", ""))
+        if "s5" in observation:
+            observation["s5"]["original_review"] = needs_review
+            if needs_review:
+                observation["s5"]["final_route"] = "manual"
 
     new_status = "pending_verification" if needs_review else "completed"
     async with sf() as s:

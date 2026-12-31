@@ -597,6 +597,9 @@ async def test_studio_s4_observes_pinned_snapshot_without_rerouting(client, monk
     assert observation["mode"] == "observe" and observation["snapshot"] == digest
     assert observation["flags"] == ["PRICE_DEVIATION"] and observation["header_M"] == 0.7
     assert observation["lines"][0]["baseline"] == "100.00"
+    import hashlib
+    assert observation["input_sha256"] == hashlib.sha256(b"%PDF-1.4 fake").hexdigest()
+    assert observation["package_hash"] and "s5" not in observation
     assert "trade_ids" not in detail.text and "history.csv" not in detail.text
     assert (
         await c.get(f"{url}/{run['run_id']}", headers={"X-Tenant-Id": "other"})

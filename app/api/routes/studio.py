@@ -480,6 +480,9 @@ async def create_run(payload: RunRequest,
             f = FileRecord(tenant_id=tenant, transaction_id=txn.id,
                            file_name=sample.file_name, storage_path=file_key,
                            status="queued")
+            if snapshot is not None:
+                f.document_meta = {"s4_input_sha256": hashlib.sha256(blob).hexdigest(),
+                                   "s4_sample": sample.id}
             s.add(f)
             await s.flush()
             run = StudioRun(
@@ -531,8 +534,12 @@ async def run_detail(run_id: str):
         out = _run_view(r, _derive_run(r, grouped.get(r.id, [])))
         observation = (file.document_meta or {}).get("s4")
         if (observation and txn and txn.purpose == "test"
+                and file.transaction_id == txn.id and txn.tenant_id == tenant
+                and observation.get("snapshot")
+                and observation["snapshot"] == (txn.execution_snapshot or {}).get("s4_snapshot")
                 and observation.get("result_revision") == file.result_revision):
-            out["s4"] = observation
+            out["s4"] = {**observation, "input_sha256": file.document_meta.get("s4_input_sha256"),
+                         "package_hash": r.package_hash}
         elif (txn and txn.purpose == "test" and file.status == "split"
               and (txn.execution_snapshot or {}).get("s4_snapshot")):
             out["s4"] = {"mode": "observe", "missing": ["SPLIT_UNSUPPORTED"]}
