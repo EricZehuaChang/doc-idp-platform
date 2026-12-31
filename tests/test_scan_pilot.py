@@ -144,3 +144,24 @@ def test_template_cannot_opt_out_of_review():
     pkg.review_policy.mode = "never"
     with pytest.raises(ValueError):
         validate_template(pkg)
+
+
+def test_pending_fields_include_s5_but_never_a_stale_revision():
+    from types import SimpleNamespace
+    from app.tasks.scan_pilot import review_targets
+
+    obs = dict(
+        mode="scan_pilot",
+        result_revision=0,
+        issues=[{"path": "lines[0].qty"}],
+        s5=dict(flags=[], attempts=[{"weak": ["vendor_id", "buyer_id"], "failed": ["vendor_id"]}]),
+    )
+    file = SimpleNamespace(
+        status="pending_verification", result_revision=0, document_meta={"s4": obs}
+    )
+    assert review_targets(file, ["Vendor"]) == ["Vendor", "Sold to Party", "Line Items"]
+    file.result_revision = 1
+    assert review_targets(file, []) == []
+    file.result_revision = 0
+    file.status = "passed"
+    assert review_targets(file, ["Vendor"]) == []

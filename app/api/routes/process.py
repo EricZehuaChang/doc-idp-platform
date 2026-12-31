@@ -599,7 +599,11 @@ async def transaction_documents(transaction_id: str):
             policy = schema.get("review_policy") or {}
             shape = output_shape_of(file, snapshot_pkg)
             local_threshold = int(policy.get("confidence_threshold", threshold)) if shape == "list" else threshold
-            return review_fields(file.result or {}, shape, local_threshold)
+            names = review_fields(file.result or {}, shape, local_threshold)
+            if txn.purpose == "test" and (txn.execution_snapshot or {}).get("s5_scan"):
+                from app.tasks.scan_pilot import review_targets
+                return review_targets(file, names)
+            return names
 
         def _review_meta(file):
             reasons = (file.document_meta or {}).get("review_reasons")

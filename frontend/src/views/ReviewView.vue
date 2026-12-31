@@ -437,6 +437,7 @@ const scalarFields = computed<ScalarField[]>(() => Object.entries(activeFields.v
 const tableNames = computed(() => Object.entries(activeFields.value)
   .filter(([name, v]) => !name.startsWith("$") && Array.isArray(v)).map(([name]) => name));
 const reasonLabels: Record<string, string> = {
+  S5_SCAN_REVIEW: "orderObservation.scanReason",
   records_invalid: "review.records_invalid",
   records_empty: "review.records_empty",
   records_boundary_uncertain: "review.records_boundary_uncertain",

@@ -1,5 +1,6 @@
 {
   "orderObservation": {
+    "scanReason": "图像试跑转入复核，请对照原图检查识别字段和订单明细。",
     "scan": "图像试跑 · 隔离复核",
     "scan_auto": "试跑通过",
     "scan_manual": "转入复核",

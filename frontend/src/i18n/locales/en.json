@@ -1,5 +1,6 @@
 {
   "orderObservation": {
+    "scanReason": "Image pilot review. Compare extracted fields and order lines against the original image.",
     "scan": "Image pilot · isolated review",
     "scan_auto": "Pilot passed",
     "scan_manual": "Routed to review",

@@ -111,3 +111,24 @@ def process_scan(tenant, snapshot, file, udr, pkg):
     pending = risk["final_route"] != "auto"
     usage = {"review_reasons": ["S5_SCAN_REVIEW"] if pending else []}
     return result, usage, pending, obs
+
+
+def review_targets(file, legacy: list[str]) -> list[str]:
+    """Add S5 field reasons without changing the legacy 0-3 location scores."""
+    obs = (file.document_meta or {}).get("s4") or {}
+    if obs.get("mode") != "scan_pilot":
+        return legacy
+    if file.status != "pending_verification" or obs.get("result_revision") != file.result_revision:
+        return []
+    risk = obs["s5"]
+    attempts = risk.get("attempts") or [{}]
+    step = attempts[-1]
+    paths = set(step.get("weak", [])) | set(step.get("failed", [])) | set(step.get("skipped", []))
+    paths.update(k for k, f in step.get("features", {}).items() if f.get("C") is None)
+    paths.update(row["path"] for row in obs.get("issues", []))
+    if "ANCHOR_OUTLIER" in risk["flags"]:
+        paths.add("total")
+    selected = [k for k, path in HEADERS.items() if path in paths]
+    if any(path.startswith("lines[") for path in paths):
+        selected.append("Line Items")
+    return list(dict.fromkeys([*legacy, *selected])) or list(file.result or {})
