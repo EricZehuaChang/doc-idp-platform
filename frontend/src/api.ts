@@ -763,7 +763,8 @@ export const api = {
       "GET", `/api/v1/studio/runs${qs ? `?${qs}` : ""}`);
   },
   studioRun: (runId: string) =>
-    req<{ s4?: OrderObservation; run_id: string; version: number; processing_mode: string;
+    req<{ s4?: OrderObservation; s5_review?: { status: string; revision: number; corrections: number; snapshot: string };
+          run_id: string; version: number; processing_mode: string;
           status: string; duration_ms: number | null; transaction_id: string;
           file_id: string | null; transaction_status: string | null }>(
       "GET", `/api/v1/studio/runs/${runId}`),
@@ -942,17 +943,20 @@ export const api = {
 export interface SourcePosition { page: number; bbox: number[] }
 export interface OrderObservation {
   linked?: { invoice?: string; delivery?: string };
-  mode: "observe"; policy?: string; snapshot?: string; result_revision?: number;
+  mode: "observe" | "scan_pilot"; policy?: string; snapshot?: string; result_revision?: number;
   input_sha256?: string; package_hash?: string; header_M?: number | null;
   flags?: string[]; missing: string[]; issues?: {code: string; path: string}[];
   lines?: { path: string; price?: string; history_n: number; baseline: string | null;
     location?: SourcePosition | null; G: number | null; T: number | null;
     D: number | null; H: number | null; M: number | null }[];
   s5?: {
+    char_floor?: number; weights?: number[]; engine?: {name: string; version: string};
     method?: string; anchor?: string; flags: string[]; missing: string[];
     final_route: "manual" | "auto"; original_review: boolean;
     locations: (SourcePosition & {role: string})[];
     attempts: {attempt: number; source_blocks?: number[]; P: number | null; R: number | null; N: number;
-      risk: string; route: string; features: Record<string, {C: number | null}>}[];
+      risk: string; route: string; weak?: string[]; failed?: string[];
+      features: Record<string, {C: number | null; Q?: number | null; O?: number | null;
+        V?: number | null; M?: number | null; minimum?: number | null; bbox?: number[]}>}[];
   };
 }

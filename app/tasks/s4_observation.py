@@ -67,6 +67,11 @@ def publish_snapshot(tenant: str, files: dict[str, str]) -> str:
     config = json.loads(files["policy.json"])
     if "studio_register" in config:
         Register.validate_python(config["studio_register"])
+    if "studio_scan" in config:
+        from app.verification.scan_risk import ScanPolicy
+        policy = ScanPolicy.model_validate(config)
+        if "studio_text" in config or policy.layouts.keys() != config.get("studio_register", {}).keys():
+            raise ValueError("mixed or incomplete scan register")
     if "studio_text" in config:
         TextPolicy.model_validate_json(files["policy.json"])
     payload = encode_bundle(files)
@@ -119,6 +124,9 @@ def observe(
     udr: UDR | None = None,
     sample_id: str = "",
     input_sha256: str = "",
+    *,
+    scan: dict | None = None,
+    retry=None,
 ) -> dict:
     """Never expose individual historical transactions or modify the existing review gate."""
     summary = dict(mode="observe", snapshot=digest, result_revision=revision)
@@ -159,7 +167,15 @@ def observe(
             )
             for r, row in zip(report.rows, rows, strict=True)
         ]
-        if udr is not None and "studio_text" in config:
+        if scan is not None:
+            from app.verification.scan_risk import ScanPolicy, assess_scan
+            if scan["input_sha256"] != input_sha256 or "studio_register" not in config:
+                raise ValueError("missing input binding")
+            summary["s5"] = assess_scan(scan, report, ScanPolicy.model_validate(config), retry)
+            for row in lines:
+                box = scan["cells"][row["path"] + ".price"]["bbox"]
+                row["location"] = dict(page=1, bbox=box)
+        elif udr is not None and "studio_text" in config:
             try:
                 policy = TextPolicy.model_validate_json(files["policy.json"])
                 total = (result.get("Total") or {}).get("$value")

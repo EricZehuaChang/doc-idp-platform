@@ -11,6 +11,8 @@ function label(key: string): string {
 }
 const score = (v?: number | null, digits = 2) => v == null ? "—" : v.toFixed(digits);
 const risk = computed(() => props.report.s5);
+const scan = computed(() => props.report.mode === "scan_pilot");
+const routeLabel = (v: string) => label(scan.value && v !== "recheck" ? "scan_" + v : v);
 const reasons = computed(() => Array.from(new Set([
   ...(props.report.flags ?? []), ...props.report.missing,
   ...(risk.value?.flags ?? []), ...(risk.value?.missing ?? []),
@@ -22,8 +24,8 @@ const reasons = computed(() => Array.from(new Set([
   <section class="observe" data-testid="order-observation">
     <header>
       <strong>{{ label("title") }}</strong>
-      <small>{{ label("observe") }}</small>
-      <b v-if="risk" :class="risk.final_route">{{ label(risk.final_route) }}</b>
+      <small>{{ label(scan ? "scan" : "observe") }}</small>
+      <b v-if="risk" :class="risk.final_route">{{ routeLabel(risk.final_route) }}</b>
     </header>
     <div v-if="reasons.length" class="reasons">
       <span v-for="item in reasons" :key="item">{{ label(item) }}</span>
@@ -49,15 +51,36 @@ const reasons = computed(() => Array.from(new Set([
       </div>
     </template>
     <template v-if="risk">
-      <div class="caption">S5 · {{ label("text") }}</div>
+      <div class="caption">S5 · {{ label(scan ? "scanScore" : "text") }}</div>
       <div v-for="a in risk.attempts" :key="a.attempt" class="attempt">
         <strong>{{ t("orderObservation.round", {n: a.attempt}) }} · {{ label(a.risk) }}</strong>
         <span>{{ label("doc") }} {{ score(a.P, 3) }}</span>
         <span>{{ label("risk") }} {{ score(a.R, 3) }}</span>
         <span>{{ label("count") }} {{ a.N }}</span>
-        <span>{{ label(a.route) }}</span>
+        <span>{{ routeLabel(a.route) }}</span>
         <small v-if="a.source_blocks">{{ t("orderObservation.reread", { n: a.source_blocks.length }) }}</small>
       </div>
+      <template v-if="scan && risk.engine">
+        <small>{{ risk.engine.name }} · {{ risk.engine.version }} · {{ label("charMin") }} {{ score(risk.char_floor) }}</small>
+        <details v-for="a in risk.attempts" :key="'f'+a.attempt" :open="a.attempt === 1">
+          <summary>{{ t('orderObservation.round', { n:a.attempt }) }} · {{ label("inputs") }}</summary>
+          <div class="scroll score-grid">
+            <table>
+              <thead><tr><th v-for="n in ['field','Q','O','minChar','V','M','C']" :key="n">{{ label(n) }}</th></tr></thead>
+              <tbody>
+                <tr v-for="(f,key) in a.features" :key="key"
+                  :class="{flagged: a.weak?.includes(key) || a.failed?.includes(key) || f.C == null}">
+                  <td><button v-if="f.bbox" type="button" :data-field="key"
+                    @click="emit('locate', {page:1,bbox:f.bbox})">{{ key }}</button>
+                    <template v-else>{{ key }}</template></td>
+                  <td>{{ score(f.Q) }}</td><td>{{ score(f.O,3) }}</td><td>{{ score(f.minimum,3) }}</td>
+                  <td>{{ score(f.V,0) }}</td><td>{{ score(f.M) }}</td><td>{{ score(f.C,3) }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </template>
       <div class="links">
         <button type="button" v-for="point in risk.locations" :key="point.role"
                 @click="emit('locate', point)">{{ label(point.role === 'recheck' ? 'rechecked' : point.role) }}</button>
@@ -90,6 +113,8 @@ header b { margin-left: auto; padding: 1px 8px; border-radius: 5px; }
 .reasons { color: #ffcf79; margin-top: 6px; }
 .caption { margin: 9px 0 4px; }
 .scroll { overflow-x: auto; }
+.score-grid { max-height: 210px; }
+.score-grid th { position: sticky; top: 0; background: var(--bg-soft); }
 table { border-collapse: collapse; width: 100%; white-space: nowrap; font-size: 12px; }
 th, td { text-align: right; padding: 4px 6px; border-bottom: 1px solid var(--border); }
 th { font-weight: 500; color: var(--text-dim); }

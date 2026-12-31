@@ -592,6 +592,17 @@
                   v-if="pgDetail?.s4 && pgDetail.run_id === pgCurrentRun && pgDetail.transaction_id === pgCurrentTxnId
                     && pgCurrent && pgDetail.file_id === pgCurrent.file_id"
                   :key="pgDetail.run_id" :report="pgDetail.s4" @locate="pgShowEvidence" />
+                <div v-if="pgDetail?.s5_review && pgDetail.run_id === pgCurrentRun
+                     && pgDetail.transaction_id === pgCurrentTxnId && pgCurrent && pgDetail.file_id === pgCurrent.file_id"
+                     data-testid="scan-feedback" class="dim">
+                  <router-link v-if="pgDetail.s5_review.status === 'pending_verification'"
+                    :to="{path: '/review/' + pgCurrent.file_id, query: {back: $route.fullPath}}">
+                    {{ $t('orderObservation.goReview') }}
+                  </router-link>
+                  <strong v-else>{{ stLabel(pgDetail.s5_review.status) }}</strong>
+                  {{ $t('orderObservation.feedback', {version: pgDetail.s5_review.revision,
+                      count: pgDetail.s5_review.corrections}) }}
+                </div>
                 <div class="pg-result-head">
                   <strong>{{ $t('skillEditor.extraction_results_output_format_json') }}</strong>
                   <span class="pg-tabs">

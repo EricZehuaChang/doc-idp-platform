@@ -432,11 +432,20 @@ async def create_run(payload: RunRequest,
 
         from app.config import get_settings
         bindings = get_settings().s4_studio_snapshots.get(tenant, {})
-        snapshot = bindings.get(f"{payload.skill_code}@{ver.version}")
+        binding = f"{payload.skill_code}@{ver.version}"
+        snapshot = bindings.get(binding)
+        scan = get_settings().s5_scan_snapshots.get(tenant, {}).get(binding)
+        if scan is not None:
+            if snapshot is not None:
+                raise HTTPException(422, detail={"code": "conflicting_pilots"})
+            snapshot = scan
         if snapshot is not None:
             from app.tasks.s4_observation import validate_pilot
             try:
                 validate_pilot(pkg, len(payload.sample_ids), snapshot)
+                if scan is not None:
+                    from app.tasks.scan_pilot import validate_template
+                    validate_template(pkg)
             except ValueError as exc:
                 raise HTTPException(422, detail={"code": "s4_incompatible",
                                                  "message": str(exc)}) from exc
@@ -469,6 +478,8 @@ async def create_run(payload: RunRequest,
                            + (f" v{e.version}" if e.version else "")})
         if snapshot is not None:
             txn.execution_snapshot = {**txn.execution_snapshot, "s4_snapshot": snapshot}
+            if scan is not None:
+                txn.execution_snapshot = {**txn.execution_snapshot, "s5_scan": True}
         ph = _package_hash(ver.package)
 
         runs: list[dict] = []
@@ -483,6 +494,10 @@ async def create_run(payload: RunRequest,
             if snapshot is not None:
                 f.document_meta = {"s4_input_sha256": hashlib.sha256(blob).hexdigest(),
                                    "s4_sample": sample.id}
+                if scan is not None:
+                    if not sample.file_name.lower().endswith(".png"):
+                        raise HTTPException(422, detail={"code": "scan_png_required"})
+                    f.document_meta = {**f.document_meta, "s5_scan": True}
             s.add(f)
             await s.flush()
             run = StudioRun(
@@ -543,6 +558,18 @@ async def run_detail(run_id: str):
         elif (txn and txn.purpose == "test" and file.status == "split"
               and (txn.execution_snapshot or {}).get("s4_snapshot")):
             out["s4"] = {"mode": "observe", "missing": ["SPLIT_UNSUPPORTED"]}
+        if (txn and txn.purpose == "test" and txn.tenant_id == tenant
+                and file.transaction_id == txn.id and (txn.execution_snapshot or {}).get("s5_scan")
+                and observation and observation.get("mode") == "scan_pilot"
+                and observation.get("snapshot") == txn.execution_snapshot.get("s4_snapshot")):
+            from app.models import Correction
+            from sqlalchemy import func
+            count = await s.scalar(select(func.count()).select_from(Correction).where(
+                Correction.file_id == file.id, Correction.tenant_id == tenant))
+            out["s5_review"] = {"status": file.status, "revision": file.result_revision,
+                                "corrections": count, "snapshot": observation["snapshot"]}
+            if file.status in {"passed", "rejected"}:
+                out.pop("s4", None)  # Never offer an already decided task as pending.
         out["transaction_status"] = txn.status if txn else None
         out["transaction_error"] = None   # file-level errors live on files
     return out

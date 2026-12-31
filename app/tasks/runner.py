@@ -237,6 +237,13 @@ async def parse_stage(file_id: str, parser_pin: str | None,
         f.status = "processing"
         await s.commit()
         path = get_storage().local_path(f.storage_path)
+        scan_pin = None
+        if (f.document_meta or {}).get("s5_scan"):
+            txn = await s.get(Transaction, f.transaction_id)
+            if (not txn or txn.purpose != "test" or txn.tenant_id != tenant or f.parent_file_id
+                    or not (txn.execution_snapshot or {}).get("s5_scan")):
+                raise ValueError("unbound scan pilot")
+            scan_pin = txn.execution_snapshot["s4_snapshot"]
         # a skill may pick a console-registered recognition engine as its
         # parser (2026-11-20); resolving it needs the tenant's custom channels,
         # which the worker thread below cannot load
@@ -260,7 +267,12 @@ async def parse_stage(file_id: str, parser_pin: str | None,
     fast = processing_mode == "fast"
     images: dict[int, str] | None = None
     route = ""
-    if fast:
+    reading = None
+    if scan_pin:
+        from app.tasks.scan_pilot import read_scan
+        udr, reading = await asyncio.to_thread(read_scan, tenant, scan_pin, f.document_meta, path)
+        route = "studio-po-rapidocr"
+    elif fast:
         # the engine only travels when a skill picked one: the historical call
         # shape stays as it was for everything else
         udr, images, route = await _fast_parse(
@@ -299,6 +311,8 @@ async def parse_stage(file_id: str, parser_pin: str | None,
         if route:
             metrics["parse_route"] = route   # ocr_fallback shows up in the bench report
         meta["metrics"] = metrics
+        if reading is not None:
+            meta["s5_reading"] = reading
         f.document_meta = meta
         await s.commit()
 
@@ -326,9 +340,11 @@ async def extract_stage(file_id: str, pkg: SkillPackage,
             return
         # Workers use the test transaction's pin, never the current Studio settings.
         s4_snapshot = None
+        scan_pilot = False
         if (txn and txn.purpose == "test" and txn.tenant_id == f.tenant_id
                 and not f.parent_file_id):
             s4_snapshot = (txn.execution_snapshot or {}).get("s4_snapshot")
+            scan_pilot = bool((txn.execution_snapshot or {}).get("s5_scan"))
         tenant, udr_path = f.tenant_id, f.udr_path
         is_child = f.parent_file_id is not None
         already_split = f.status == "split"
@@ -433,7 +449,7 @@ async def extract_stage(file_id: str, pkg: SkillPackage,
                                    for c in meta["children"]))
             await _root_output_stage(file_id)
             return
-    await _extract_one(file_id, udr, pkg, deps or {}, fast=fast, s4_snapshot=s4_snapshot,
+    await _extract_one(file_id, udr, pkg, deps or {}, fast=fast, s4_snapshot=s4_snapshot, scan_pilot=scan_pilot,
                        page_images=page_images, classify_ms=classify_ms)
 
 
@@ -541,7 +557,7 @@ async def _extract_one(file_id: str, udr: UDR, pkg: SkillPackage,
                        deps: dict, fast: bool = False,
                        page_images: dict[int, str] | None = None,
                        classify_ms: int | None = None,
-                       s4_snapshot: str | None = None) -> None:
+                       s4_snapshot: str | None = None, scan_pilot: bool = False) -> None:
     """Single-document extraction + persistence + billing + webhook."""
     sf = session_factory()
     async with sf() as s:
@@ -555,7 +571,12 @@ async def _extract_one(file_id: str, udr: UDR, pkg: SkillPackage,
             if parent and parent.storage_path == f.storage_path:
                 image_source_pages = (f.document_meta or {}).get("source_pages")
     _x0 = datetime.now(timezone.utc)
-    if getattr(pkg, "kind", "extract") == "layout" and not pkg.fields:
+    observation = None
+    if scan_pilot:
+        from app.tasks.scan_pilot import process_scan
+        result, usage, needs_review, observation = await asyncio.to_thread(
+            process_scan, tenant, s4_snapshot, f, udr, pkg)
+    elif getattr(pkg, "kind", "extract") == "layout" and not pkg.fields:
         # pure layout skill: the parsed regions (served by /status from the
         # persisted UDR) ARE the product — no model call, nothing to review;
         # pages still bill at settle because the file completes
@@ -579,12 +600,11 @@ async def _extract_one(file_id: str, udr: UDR, pkg: SkillPackage,
     else:
         result, usage, needs_review = await asyncio.to_thread(
             extract, udr, pkg, page_images=page_images, fast=fast)
-    if fast and not usage.get("review_misses") and not usage.get("review_reasons"):
+    if not scan_pilot and fast and not usage.get("review_misses") and not usage.get("review_reasons"):
         # 极速模式 executes as standard: no review, no scoring (§WP5)
         needs_review = False
 
-    observation = None
-    if s4_snapshot:
+    if s4_snapshot and not scan_pilot:
         from app.tasks.s4_observation import observe
         observation = await asyncio.to_thread(
             observe, tenant, s4_snapshot, result, f.result_revision, udr,

@@ -26,3 +26,17 @@ it("shows one copy of the alert and opens only the chosen source", async () => {
   expect(wrapper.text()).toContain("暂不支持拆分订单");
   expect(wrapper.find("button").exists()).toBe(false);
 });
+
+it("keeps zero OCR, missing quality and clickable pixel bounds distinct", async () => {
+  i18n.global.locale.value = "zh";
+  const scan: OrderObservation = { ...report, mode: "scan_pilot",
+    s5: { ...report.s5!, engine: {name:"RapidOCR",version:"1"}, char_floor:.65,
+      attempts:[{attempt:1, N:0, P:null, R:null, risk:"unknown", route:"manual",
+        features:{ total:{O:0, minimum:0, Q:null, V:1, M:1, C:null, bbox:location.bbox} }}] }};
+  const w = mount(Panel, {props:{report:scan},global:{plugins:[i18n]}});
+  expect(w.text()).toContain("转入复核");
+  expect(w.text()).not.toContain("仅观察");
+  expect(w.get(".score-grid tbody").text()).toContain("—0.0000.000");
+  await w.get("[data-field=total]").trigger("click");
+  expect(w.emitted("locate")).toEqual([[{page:1,bbox:location.bbox}]]);
+});

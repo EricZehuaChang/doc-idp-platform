@@ -62,6 +62,8 @@ class Settings(BaseSettings):
 
     # Studio-only observation: tenant -> "skill_code@version" -> immutable reference digest.
     s4_studio_snapshots: dict[str, dict[str, str]] = Field(default_factory=dict)
+    # Separate, opt-in Studio-only OCR and review path. Cannot switch a production job.
+    s5_scan_snapshots: dict[str, dict[str, str]] = Field(default_factory=dict)
 
     # task queue (§9): "inprocess" = lite tier M1 runner; "celery" ships work
     # to the resource-pooled queues (requires Redis + at least one worker)
