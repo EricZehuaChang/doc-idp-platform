@@ -60,6 +60,9 @@ class Settings(BaseSettings):
     deploy_tier: str = "lite"      # lite | standard | air_gapped (design §8)
     default_tenant: str = "default"
 
+    # Studio-only observation: tenant -> "skill_code@version" -> immutable reference digest.
+    s4_studio_snapshots: dict[str, dict[str, str]] = Field(default_factory=dict)
+
     # task queue (§9): "inprocess" = lite tier M1 runner; "celery" ships work
     # to the resource-pooled queues (requires Redis + at least one worker)
     queue_backend: str = "inprocess"

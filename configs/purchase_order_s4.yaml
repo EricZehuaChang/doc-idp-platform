@@ -1,0 +1,34 @@
+skill_code: purchase_order_s4
+name: 采购订单对账试点
+description: 仅供隔离测试。一个文件一份采购订单，按售达方编码核对合同和历史单价。
+kind: extract
+schema_version: 2
+doc_type_hint: purchase order
+fields:
+  - {name: PO Number, required: true, instruction: 保留原始采购订单号和全部分隔符。}
+  - {name: PO Date, required: true, instruction: 下单日 YYYY-MM-DD。}
+  - {name: Delivery Date, required: true, instruction: 订单约定交期 YYYY-MM-DD。}
+  - {name: Sold to Party, required: true, instruction: 售达方客户编码，不用送达方代替。}
+  - {name: Ship to Party, instruction: 送达方或仓库。}
+  - {name: Vendor, required: true, instruction: 供应商编码。}
+  - {name: Contract ID, required: true, instruction: 合同号，保留分隔符。}
+  - {name: Currency, required: true, instruction: 币种三字母代码。}
+  - {name: Tax Basis, required: true, instruction: 税口径原文，如含税或未税。}
+  - name: Line Items
+    type: table
+    required: true
+    instruction: 每行一项。数量、单价和行金额按票面取纯数字，保留小数，不补算。
+    columns:
+      - {name: Line, instruction: 原行号。}
+      - {name: Material, required: true, instruction: 物料 SKU 编码。}
+      - {name: Customer Material, instruction: 客户物料号。}
+      - {name: Unit, required: true, instruction: 计量单位。}
+      - {name: Delivery Qty, required: true, instruction: 订购数量。}
+      - {name: Unit Price, required: true, instruction: 行单价。}
+      - {name: Amount, required: true, instruction: 行金额。}
+      - {name: Delivery Date, instruction: 本行单列的交期 YYYY-MM-DD。}
+  - {name: Total, required: true, instruction: 当前有效的订单合计，保留小数。}
+validators:
+  - {type: required, field: PO Number}
+  - {type: required, field: PO Date}
+  - {type: row_product, field: Line Items, parts: [Delivery Qty, Unit Price], target: Amount}

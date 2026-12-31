@@ -430,6 +430,17 @@ async def create_run(payload: RunRequest,
                 "code": "validation_failed",
                 "message": "极速模式不支持高级提取，请先切换为标准提取"})
 
+        from app.config import get_settings
+        bindings = get_settings().s4_studio_snapshots.get(tenant, {})
+        snapshot = bindings.get(f"{payload.skill_code}@{ver.version}")
+        if snapshot is not None:
+            from app.tasks.s4_observation import validate_pilot
+            try:
+                validate_pilot(pkg, len(payload.sample_ids), snapshot)
+            except ValueError as exc:
+                raise HTTPException(422, detail={"code": "s4_incompatible",
+                                                 "message": str(exc)}) from exc
+
         samples = []
         for sid in payload.sample_ids:
             row = await s.get(StudioSample, sid)
@@ -456,6 +467,8 @@ async def create_run(payload: RunRequest,
                 "code": "reference_unavailable",
                 "message": f"技能引用的依赖不存在：{e.skill_code}"
                            + (f" v{e.version}" if e.version else "")})
+        if snapshot is not None:
+            txn.execution_snapshot = {**txn.execution_snapshot, "s4_snapshot": snapshot}
         ph = _package_hash(ver.package)
 
         runs: list[dict] = []
@@ -512,10 +525,17 @@ async def run_detail(run_id: str):
         if r is None or r.tenant_id != tenant:
             raise HTTPException(404, detail={"code": "run_not_found",
                                              "message": "运行记录不存在"})
-        await require_file(s, r.file_id)
+        file = await require_file(s, r.file_id)
         txn = await s.get(Transaction, r.transaction_id)
         grouped = await _rows_for_runs(s, [r])
         out = _run_view(r, _derive_run(r, grouped.get(r.id, [])))
+        observation = (file.document_meta or {}).get("s4")
+        if (observation and txn and txn.purpose == "test"
+                and observation.get("result_revision") == file.result_revision):
+            out["s4"] = observation
+        elif (txn and txn.purpose == "test" and file.status == "split"
+              and (txn.execution_snapshot or {}).get("s4_snapshot")):
+            out["s4"] = {"mode": "observe", "missing": ["SPLIT_UNSUPPORTED"]}
         out["transaction_status"] = txn.status if txn else None
         out["transaction_error"] = None   # file-level errors live on files
     return out

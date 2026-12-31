@@ -17,7 +17,7 @@ FORBIDDEN = {
     "app.billing", "app.notify", "app.integrations", "app.auth",
 }
 
-PURE_TREES = ("app/parsers", "app/skillengine")
+PURE_TREES = ("app/parsers", "app/skillengine", "app/verification")
 PURE_FILES = (
     "app/extraction/pipeline.py",
     "app/extraction/confidence.py",

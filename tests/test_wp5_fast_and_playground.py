@@ -535,3 +535,75 @@ async def test_parse_stage_forwards_the_parser_pin_to_fast_parse(client, monkeyp
     with pytest.raises(RuntimeError):
         await runner_mod.parse_stage(file_id, "vlm-qwen", processing_mode="fast")
     assert seen["pin"] == "vlm-qwen"
+
+
+async def test_studio_s4_observes_pinned_snapshot_without_rerouting(client, monkeypatch):
+    from pathlib import Path
+    from app.config import get_settings
+    from app.tasks import runner
+    from app.tasks.s4_observation import publish_snapshot
+    from app.skillengine.studio import package_from_yaml
+    from tests.test_verification import bundle
+
+    c, db = client
+    submitted, sid = await _seed_playground(monkeypatch)
+    pkg = package_from_yaml(
+        (Path(__file__).parents[1] / "configs/purchase_order_s4.yaml").read_text(encoding="utf-8")
+    )
+    pkg.skill_code = "play"
+    digest = publish_snapshot("default", bundle())
+    monkeypatch.setattr(get_settings(), "s4_studio_snapshots", {"default": {"play@1": digest}})
+    url = "/api/v1/studio/runs"
+    body = {"skill_code": "play", "sample_ids": [sid]}
+    assert (await c.post(url, json=body)).status_code == 422  # unmodified skill lacks pilot fields
+    async with db.session_factory()() as s:
+        version = (
+            await s.execute(select(SkillVersion).where(SkillVersion.skill_code == "play"))
+        ).scalar_one()
+        version.package = pkg.model_dump()
+        await s.commit()
+    assert (await c.post(url, json={**body, "sample_ids": [sid, sid]})).status_code == 422
+    response = await c.post(url, json=body)
+    assert response.status_code == 202, response.text
+    run = response.json()["runs"][0]
+    assert len(submitted) == 1
+    # Changing the binding after submission must have no effect on this run.
+    monkeypatch.setattr(get_settings(), "s4_studio_snapshots", {})
+    udr = UDR(pages=[Page(page_no=1, markdown="P-1")], full_markdown="P-1", parser="fixture")
+    monkeypatch.setattr(runner, "parse_document", lambda *a, **kw: udr)
+    result = {
+        k: {"$value": v, "$confidence": 3}
+        for k, v in {
+            "Sold to Party": "C",
+            "Ship to Party": "WRONG",
+            "Vendor": "V",
+            "PO Date": "2026-06-30",
+            "Delivery Date": "2026-07-01",
+            "Contract ID": "K",
+            "PO Number": "P-1",
+            "Tax Basis": "gross",
+            "Currency": "CNY",
+            "Total": "230",
+        }.items()
+    }
+    result["Line Items"] = [
+        {"Material": "A", "Unit": "EA", "Unit Price": "115.00", "Delivery Qty": "2"}
+    ]
+    monkeypatch.setattr(runner, "extract", lambda *a, **kw: (result, {}, False))
+    await runner.process_transaction(submitted[0])
+    detail = await c.get(f"{url}/{run['run_id']}")
+    assert detail.status_code == 200, detail.text
+    observation = detail.json()["s4"]
+    assert observation["mode"] == "observe" and observation["snapshot"] == digest
+    assert observation["flags"] == ["PRICE_DEVIATION"] and observation["header_M"] == 0.7
+    assert observation["lines"][0]["baseline"] == "100.00"
+    assert "trade_ids" not in detail.text and "history.csv" not in detail.text
+    assert (
+        await c.get(f"{url}/{run['run_id']}", headers={"X-Tenant-Id": "other"})
+    ).status_code == 404
+    async with db.session_factory()() as s:
+        file = await s.get(FileRecord, run["file_id"])
+        assert file.status == "completed" and file.result == result
+        file.result_revision += 1
+        await s.commit()
+    assert "s4" not in (await c.get(f"{url}/{run['run_id']}")).json()

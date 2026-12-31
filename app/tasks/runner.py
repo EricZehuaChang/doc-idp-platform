@@ -321,8 +321,14 @@ async def extract_stage(file_id: str, pkg: SkillPackage,
         f = await s.get(FileRecord, file_id)
         if f is None or f.status == "error" or not f.udr_path:
             return
-        if await _txn_deleted(s, file_id):     # deleted between the stages
+        txn = await s.get(Transaction, f.transaction_id)
+        if txn is not None and txn.status == "deleted":  # deleted between the stages
             return
+        # Workers use the test transaction's pin, never the current Studio settings.
+        s4_snapshot = None
+        if (txn and txn.purpose == "test" and txn.tenant_id == f.tenant_id
+                and not f.parent_file_id):
+            s4_snapshot = (txn.execution_snapshot or {}).get("s4_snapshot")
         tenant, udr_path = f.tenant_id, f.udr_path
         is_child = f.parent_file_id is not None
         already_split = f.status == "split"
@@ -427,7 +433,7 @@ async def extract_stage(file_id: str, pkg: SkillPackage,
                                    for c in meta["children"]))
             await _root_output_stage(file_id)
             return
-    await _extract_one(file_id, udr, pkg, deps or {}, fast=fast,
+    await _extract_one(file_id, udr, pkg, deps or {}, fast=fast, s4_snapshot=s4_snapshot,
                        page_images=page_images, classify_ms=classify_ms)
 
 
@@ -534,7 +540,8 @@ def _vision_first_images(storage_path: str, udr: UDR, source_pages: list[int] | 
 async def _extract_one(file_id: str, udr: UDR, pkg: SkillPackage,
                        deps: dict, fast: bool = False,
                        page_images: dict[int, str] | None = None,
-                       classify_ms: int | None = None) -> None:
+                       classify_ms: int | None = None,
+                       s4_snapshot: str | None = None) -> None:
     """Single-document extraction + persistence + billing + webhook."""
     sf = session_factory()
     async with sf() as s:
@@ -576,6 +583,11 @@ async def _extract_one(file_id: str, udr: UDR, pkg: SkillPackage,
         # 极速模式 executes as standard: no review, no scoring (§WP5)
         needs_review = False
 
+    observation = None
+    if s4_snapshot:
+        from app.tasks.s4_observation import observe
+        observation = await asyncio.to_thread(observe, tenant, s4_snapshot, result, f.result_revision)
+
     new_status = "pending_verification" if needs_review else "completed"
     async with sf() as s:
         if await _txn_deleted(s, file_id):     # deleted while the model ran
@@ -587,6 +599,8 @@ async def _extract_one(file_id: str, udr: UDR, pkg: SkillPackage,
         f.status = new_status
         f.processed_at = datetime.now(timezone.utc)   # per-doc speed figure (§task ledger)
         meta = dict(f.document_meta or {})
+        if observation is not None:
+            meta["s4"] = observation
         meta["extraction_status"] = "completed"
         # A5: persist per-document shape and shared reasons from the executable package.
         meta["output_shape"] = pkg.output_shape
