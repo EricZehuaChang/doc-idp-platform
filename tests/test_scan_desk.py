@@ -58,20 +58,27 @@ def roundtrip(temp):
     raw = json.dumps(dict(pages={"p.png": result})).encode()
     (base / "ocr.json").write_bytes(raw)
     plan = dict(
-        ocr_sha256=digest(raw), page="p.png", credit="fixture", fields=[dict(index=0, label="test")]
+        ocr_sha256=digest(raw),
+        page="p.png",
+        credit="fixture",
+        fields=[dict(index=0, label="test")],
+        correction_only=True,
     )
     (base / "selection.json").write_text(json.dumps(plan))
     url = "http://127.0.0.1:8112"
     state = base / "state"
     with TestClient(desk(base, state, 8112), base_url=url) as c:
         page = c.get("/case").json()
-        assert page["state"] == "open"
+        assert page["state"] == "open" and page["correction_only"] is True
         assert c.get("/image/0").headers["content-type"] == "image/png"
         assert c.get("/image/1").status_code == 404
         assert c.get("/case", headers={"host": "invalid"}).status_code == 403
         req = sample() | dict(case=page["case"], items=[dict(index=0, choice="edit", value="ab1")])
         assert c.post("/submit", json=req).status_code == 403
         c.headers["origin"] = url
+        unchanged = req | dict(items=[dict(index=0, choice="keep", value="abc")])
+        assert c.post("/submit", json=unchanged).status_code == 422
+        assert not (state / "submission.json").exists()
         assert c.post("/submit", json=req).json() == {"state": "passed"}
         assert c.post("/submit", json=req).status_code == 409
         assert c.get("/case").json()["state"] == "passed"
@@ -87,3 +94,15 @@ def roundtrip(temp):
     image.write_bytes(b"changed")
     with pytest.raises(ValueError, match="source changed"):
         read_case(base)
+
+
+def test_correction_only_needs_a_real_change():
+    case = dict(case="c", correction_only=True, lines=[dict(index=1, text="abc")])
+    for choice, value in [("keep", "abc"), ("unknown", ""), ("edit", "abc"), ("edit", "a bc")]:
+        item = dict(index=1, choice=choice, value=value)
+        with pytest.raises(HTTPException) as error:
+            check(case, Submission(**(sample() | dict(items=[item]))))
+        assert error.value.status_code == 422
+    req = sample()
+    req["items"][0].update(choice="edit", value="abd")
+    assert check(case, Submission(**req))[0]["after"] == "abd"

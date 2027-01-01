@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, StrictBool
 from sqlalchemy import select
 
 from app.verification.scan import digest
-from app.verification.scan_validation import decode
+from app.verification.scan_validation import decode, normalize
 
 
 class Answer(BaseModel):
@@ -45,6 +45,10 @@ def check(case, submission):
     for row, item in zip(case["lines"], submission.items, strict=True):
         old = row["text"]
         new = item.value
+        if case.get("correction_only") and (
+            item.choice != "edit" or normalize(new) == normalize(old)
+        ):
+            raise HTTPException(422, "请本人修改文字后再提交。若无需修改，直接关闭页面。")
         if (
             (item.choice == "keep" and (not old.strip() or new != old))
             or (
@@ -97,6 +101,12 @@ def read_case(folder):
         credit=conf["credit"],
         lines=lines,
     )
+    if "correction_only" in conf:
+        if type(conf["correction_only"]) is not bool or (
+            conf["correction_only"] and len(lines) != 1
+        ):
+            raise ValueError("correction mode needs one line and a boolean flag")
+        case["correction_only"] = conf["correction_only"]
     return case, im, raw
 
 

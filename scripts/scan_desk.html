@@ -27,7 +27,7 @@ footer>label{display:flex;margin:12px 0}#done{padding:20px;background:#e0f5ec}
 <p id="credit"></p>
 <p id="done" hidden role="status"></p>
 <form hidden>
-<p>请按原图逐字核对，包括大小写和标点。看不清时可以标记“无法辨认”。只核对下列选区，不确认整张票据。</p>
+<p id="instructions">请按原图逐字核对，包括大小写和标点。看不清时可以标记“无法辨认”。只核对下列选区，不确认整张票据。</p>
 <div id="lines"></div>
 <footer>
 <label for="name">复核人代号</label>
@@ -64,6 +64,11 @@ async function start() {
   if (!res.ok) throw Error()
   const data=await res.json()
   get('credit').textContent = data.credit
+  if (data.correction_only) {
+    document.querySelector('h1').textContent='单项文字纠错'
+    get('instructions').textContent='对照原图，直接在输入框中改正文字，保留完整一行。确认无需修改或看不清时请关闭页面。'
+    button.textContent='提交修改'
+  }
   if (data.state !== 'open') return display(data.state)
   const items=data.lines.map((line,n)=>{
     const section=node(get('lines'),'section')
@@ -77,6 +82,23 @@ async function start() {
     const edit=node(section,'input')
     Object.assign(edit,{type:'text',maxLength:512,hidden:true,value:line.text,spellcheck:false})
     edit.setAttribute('aria-label','修正后的'+line.label)
+    if (data.correction_only) {
+      node(options,'label','修改后的完整文字').htmlFor='correction'
+      Object.assign(edit,{id:'correction',hidden:false,required:true,autocomplete:'off'})
+      edit.style.font='18px ui-monospace, monospace'
+      edit.setAttribute('autocorrect','off')
+      edit.setAttribute('autocapitalize','off')
+      const tip=node(section,'small')
+      const clean=t=>t.normalize('NFKC').replace(/\s/g,'')
+      function validate(){
+        const changed=edit.value.trim() && clean(edit.value)!==clean(line.text)
+        tip.textContent=changed?'请核对修改后的完整文字。':'尚未修改，不能提交。'
+        edit.setCustomValidity(changed?'':'请先修改文字。')
+      }
+      edit.addEventListener('input',validate)
+      validate()
+      return ()=>({index:line.index,choice:'edit',value:edit.value.trim()})
+    }
     for (const [key,text] of [['keep','核对无误'],['edit','修改'],['unknown','无法辨认']]) {
       const label=node(options,'label')
       const input=node(label,'input')
