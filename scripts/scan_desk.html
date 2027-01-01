@@ -16,23 +16,46 @@ figure{background:#f4f6f9;margin:0 0 12px;padding:10px;border-radius:6px}
 code{display:block;font:18px/1.45 ui-monospace,monospace;margin-bottom:10px;white-space:pre-wrap;overflow-wrap:anywhere}
 label{display:inline-flex;align-items:center;gap:6px;margin:4px 16px 4px 0;cursor:pointer}
 input{accent-color:#006e6a;font:inherit;min-height:18px;min-width:18px}
-input[type=text]{padding:8px;border-radius:5px;border:1px solid #8294a2;width:100%}
+input[type=text],input[type=password]{padding:8px;border-radius:5px;border:1px solid #8294a2;width:100%}
 button{font:inherit;padding:10px 22px;border:0;border-radius:8px;color:#fff;background:#006e6a;cursor:pointer}
 button:disabled{background:#647986;cursor:wait}#msg{color:#923820}
 footer>label{display:flex;margin:12px 0}#done{padding:20px;background:#e0f5ec}
+#access{max-width:550px;margin:24px auto}
+#access input{margin:0 0 16px}
+#access label{display:block}
+#access [hidden]{display:none}
+#access button{width:100%}
+#access p{overflow-wrap:anywhere}
+#accessError{color:#923820}
+#current{font-size:14px;color:#006e6a}
 </style>
 <main>
-<header><b>IDP　/　S5 本机验证</b><a target="_blank" rel="noopener" href="/image/-1">打开整张原图 ↗</a></header>
+<header><b>IDP　/　S5 本机验证</b><a id="full" hidden target="_blank" rel="noopener" href="/image/-1">打开整张原图 ↗</a></header>
 <h1>票据原图复核</h1>
 <p id="credit"></p>
 <p id="done" hidden role="status"></p>
-<form hidden>
+<section id="access" hidden>
+<form id="sign">
+<h2 id="signTitle"></h2>
+<p id="account"></p>
+<p id="signNote"></p>
+<label for="password">密码</label>
+<input id="password" type="password" required autocomplete="current-password" maxlength="512">
+<div id="repeat" hidden><label for="again">再次输入新密码</label>
+<input id="again" type="password" autocomplete="new-password" maxlength="512"></div>
+<button id="enter">登录</button>
+<p id="accessError" role="alert"></p>
+</form>
+</section>
+<p id="current" hidden></p>
+<button type="button" id="resume" hidden>用当前账号继续核验已提交的记录</button>
+<form id="review" hidden>
 <p id="instructions">请按原图逐字核对，包括大小写和标点。看不清时可以标记“无法辨认”。只核对下列选区，不确认整张票据。</p>
 <div id="lines"></div>
 <footer>
-<label for="name">复核人代号</label>
-<input type="text" id="name" required maxlength="32" placeholder="使用英文字母或数字" pattern="[a-zA-Z0-9_\-][a-zA-Z0-9_.\-]{0,31}" autocomplete="off">
-<label><input type="checkbox" required id="ack">我本人已对照原图逐项核对，同意将代号和决定保存在私有研发记录中。</label>
+<div id="legacy"><label for="name">复核人代号</label>
+<input type="text" id="name" required maxlength="32" placeholder="使用英文字母或数字" pattern="[a-zA-Z0-9_\-][a-zA-Z0-9_.\-]{0,31}" autocomplete="off"></div>
+<label><input type="checkbox" required id="ack">我本人已对照原图逐项核对，同意将复核身份和决定保存在私有研发记录中。</label>
 <p><small>本批只能提交一次。任一项无法辨认将退回本批。提交后会显示核对结果。</small></p>
 <button>提交复核</button>
 </footer>
@@ -41,8 +64,70 @@ footer>label{display:flex;margin:12px 0}#done{padding:20px;background:#e0f5ec}
 </main>
 <script>
 const get = id => document.getElementById(id)
-const form = document.querySelector('form')
-const button = document.querySelector('button')
+const form = get('review')
+const button = form.querySelector('button')
+let invite=new URLSearchParams(location.hash.slice(1)).get('activate')
+if (location.hash) history.replaceState(null,'',location.pathname)
+let auth={}
+function local(path,options={}) {
+  return fetch(path,{...options,headers:{...auth,...options.headers},cache:'no-store',redirect:'error'})
+}
+function send(path,data) {
+  return local(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+}
+async function pixels(path) {
+  const response=await local(path)
+  if (!response.ok) throw Error('无法读取选区，请重新登录')
+  return URL.createObjectURL(await response.blob())
+}
+async function entry(){
+  const settings=await (await local('/session')).json()
+  if (!settings.authenticated_mode) return start()
+  get('legacy').hidden=true
+  get('name').disabled=true
+  get('access').hidden=false
+  get('account').textContent='本机复核账号　'+settings.email
+  let setup=settings.activation_needed
+  function show(){
+    get('signTitle').textContent=setup?'第 1 步 · 设置本机测试密码':'登录后核对原图'
+    get('signNote').textContent=setup ?
+      '请自设至少 8 位的独立测试密码。下一步需用它登录。不要使用日常密码，也不用把密码发给任何人。' :
+      '请用刚才设置的本机密码登录。复核操作将记在这个账号下。'
+    get('password').autocomplete=setup?'new-password':'current-password'
+    get('password').minLength=setup?8:1
+    get('repeat').hidden=!setup
+    get('again').required=setup
+    get('enter').textContent=setup?'设置密码并前往登录':'登录并查看复核任务'
+    if (setup && !invite) {
+      get('enter').disabled=true
+      get('accessError').textContent='账号尚未激活，请从本机启动文件重新打开。'
+    }
+  }
+  show()
+  get('sign').onsubmit=async e=>{
+    e.preventDefault()
+    get('enter').disabled=true
+    get('accessError').textContent=''
+    try {
+      const password=get('password').value
+      if(setup && password!==get('again').value) throw Error('两次输入的密码不一致。')
+      const result=setup?await send('/activate',{token:invite,password}):await send('/login',{password})
+      get('sign').reset()
+      if(!result.ok) throw Error(setup?'激活失败，请检查本机激活入口。':'登录失败，请重新输入本机测试密码。')
+      if(setup) {
+        invite=null
+        setup=false
+        show()
+        get('password').focus()
+        return
+      }
+      auth={Authorization:'Bearer '+(await result.json()).access_token}
+      await start()
+      get('access').hidden=true
+    }catch(e){get('accessError').textContent=e.message}
+    finally{get('enter').disabled=false}
+  }
+}
 const node = (parent, tag, text) => {
   const el = document.createElement(tag)
   if (text != null) el.textContent = text
@@ -51,31 +136,49 @@ const node = (parent, tag, text) => {
 }
 function display(state) {
   form.hidden = true
+  get('resume').hidden=state!=='syncing'||!auth.Authorization
+  if(state!=='syncing') auth={}
   get('done').hidden = false
   get('done').textContent = ({
     passed: '核对已完成，选区复核通过。IDP 已回读确认，可关闭本页。',
     rejected: '已记录无法辨认的选区，本批已退回。可关闭本页。',
-    syncing: '已保存提交，正在等待 IDP 回读。请稍后刷新，如仍未完成，请告知维护人。'
+    syncing: '已保存提交，请继续核验原记录，勿重复填写。'
   })[state] || '状态未知，请联系维护人。'
   window.scrollTo(0,0)
 }
 async function start() {
-  const res=await fetch('/case')
+  const res=await local('/case')
   if (!res.ok) throw Error()
   const data=await res.json()
   get('credit').textContent = data.credit
+  if(data.login_email){
+    get('current').hidden=false
+    get('current').textContent='复核账号　'+data.login_email
+    get('resume').onclick=async()=>{
+      get('resume').disabled=true
+      try{
+        const response=await send('/resume',{})
+        if(!response.ok) throw Error('请刷新后重新登录核对。')
+        display((await response.json()).state)
+      }catch(e){get('msg').textContent=e.message}
+      finally{get('resume').disabled=false}
+    }
+  }
   if (data.correction_only) {
     document.querySelector('h1').textContent='单项文字纠错'
     get('instructions').textContent='对照原图，直接在输入框中改正文字，保留完整一行。确认无需修改或看不清时请关闭页面。'
     button.textContent='提交修改'
   }
   if (data.state !== 'open') return display(data.state)
+  get('full').href=await pixels('/image/-1')
+  get('full').hidden=false
+  const images=await Promise.all(data.lines.map(line=>pixels('/image/'+line.index)))
   const items=data.lines.map((line,n)=>{
     const section=node(get('lines'),'section')
     node(section,'h2',(n+1)+' / '+data.lines.length+'　'+line.label)
     const image=node(node(section,'figure'),'img')
     image.alt='原图选区 '+(n+1)
-    image.src='/image/'+line.index
+    image.src=images[n]
     node(section,'small','首次识别')
     node(section,'code',line.text)
     const options=node(section,'div')
@@ -126,9 +229,10 @@ async function start() {
     button.disabled=true
     get('msg').textContent=''
     try{
-      const body={case:data.case,reviewer:get('name').value,ack:get('ack').checked,items:items.map(fn=>fn())}
-      const result=await fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+      const body={case:data.case,reviewer:data.login_email?undefined:get('name').value,ack:get('ack').checked,items:items.map(fn=>fn())}
+      const result=await send('/submit',body)
       if(!result.ok){
+        if(result.status===401) throw Error('会话已失效，请刷新并重新登录。')
         if(result.status===409 || result.status===422) {
           const problem=await result.json()
           if(typeof problem.detail==='string')throw Error(problem.detail)
@@ -140,6 +244,6 @@ async function start() {
     finally {button.disabled=false}
   }
 }
-start().catch(()=>{get('msg').textContent='读取失败，请检查本机复核服务。'})
+entry().catch(()=>{get('msg').textContent='读取失败，请检查本机复核服务。'})
 </script>
 </html>

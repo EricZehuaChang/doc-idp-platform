@@ -16,20 +16,24 @@ from scripts.read_po_scans import CONDITIONS, render
 from app.verification.scan import digest
 
 
-def isolate(root: Path):
+def isolate(root: Path, *, authenticated=False):
     os.environ.update(
         IDP_DATABASE_URL=f"sqlite+aiosqlite:///{root}/test.db",
         IDP_DATA_DIR=str(root),
         IDP_STORAGE_BACKEND="local",
-        IDP_AUTH_MODE="off",
+        IDP_AUTH_MODE="on" if authenticated else "off",
+        IDP_ADMIN_PASSWORD="",
         IDP_DEPLOY_TIER="lite",
         IDP_QUEUE_BACKEND="inprocess",
         IDP_DEFAULT_TENANT="default",
     )
+    if authenticated:
+        os.environ.pop("IDP_SECRET_KEY", None)
     from app.config import get_settings
 
     cfg = get_settings()
-    if cfg.database_url != os.environ["IDP_DATABASE_URL"] or cfg.data_dir != root:
+    if (cfg.database_url != os.environ["IDP_DATABASE_URL"] or cfg.data_dir != root
+        or cfg.auth_mode != os.environ["IDP_AUTH_MODE"] or cfg.admin_password):
         raise RuntimeError("isolation error")
     return cfg
 

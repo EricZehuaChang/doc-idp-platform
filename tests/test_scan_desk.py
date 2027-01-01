@@ -106,3 +106,110 @@ def test_correction_only_needs_a_real_change():
     req = sample()
     req["items"][0].update(choice="edit", value="abd")
     assert check(case, Submission(**req))[0]["after"] == "abd"
+
+
+def test_authenticated_desk_uses_operator_on_both_events(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = (
+        "from runpy import run_path;import sys;run_path(sys.argv[1])['authenticated'](sys.argv[2])"
+    )
+    subprocess.run(
+        [sys.executable, "-c", code, str(Path(__file__).resolve()), str(tmp_path)],
+        cwd=Path(__file__).resolve().parents[1],
+        check=True,
+        timeout=45,
+    )
+
+
+def authenticated(temp):
+    import json
+    import re
+    import secrets
+    import sqlite3
+    from pathlib import Path
+    from fastapi.testclient import TestClient
+    from PIL import Image
+    from app.verification.scan import digest
+    from scripts.scan_desk import desk
+
+    folder = Path(temp)
+    (folder / "input").mkdir()
+    src = folder / "input/p.png"
+    Image.new("RGB", (48, 48), "white").save(src)
+    result = {"sha256": digest(src.read_bytes()), "first": [dict(text="abc", bbox=[4, 4, 34, 34])]}
+    raw = json.dumps(dict(pages={"p.png": result})).encode()
+    (folder / "ocr.json").write_bytes(raw)
+    actor = "operator@example.com"
+    plan = dict(
+        ocr_sha256=digest(raw),
+        page="p.png",
+        credit="fixture",
+        fields=[dict(index=0, label="test")],
+        correction_only=True,
+        login_email=actor,
+    )
+    (folder / "selection.json").write_text(json.dumps(plan))
+    state = folder / "state"
+    origin = "http://127.0.0.1:8123"
+    pwd = secrets.token_urlsafe(18)
+    req = dict(
+        case=digest((folder / "selection.json").read_bytes()),
+        ack=True,
+        items=[dict(index=0, choice="edit", value="xy1")],
+    )
+
+    def connect():
+        return TestClient(
+            desk(folder, state, 8123),
+            base_url=origin,
+            headers={"origin": origin, "X-User": "untrusted"},
+        )
+
+    with connect() as c:
+        assert c.get("/case").status_code == 401
+        assert c.get("/image/0").status_code == 401
+        assert c.get("/image/-1").status_code == 401
+        assert c.post("/submit", json=req).status_code == 401
+        link = state / "activate.html"
+        token = re.search(r"#activate=([a-zA-Z0-9_-]+)", link.read_text())[1]
+        assert token not in c.get("/").text and token not in c.get("/session").text
+        assert c.post("/activate", json={"token": token, "password": pwd}).status_code == 200
+        assert not link.exists()
+        assert c.post("/activate", json={"token": token, "password": pwd}).status_code != 200
+        assert c.get("/case").status_code == 401
+        assert c.post("/login", json={"password": "wrong"}).status_code == 401
+        bearer = c.post("/login", json={"password": pwd}).json()["access_token"]
+        c.headers["Authorization"] = "Bearer " + bearer
+        assert c.get("/case").json()["login_email"] == actor
+        assert c.get("/image/0").status_code == 200
+        assert c.post("/submit", json=req | dict(reviewer="other")).status_code == 422
+        assert not (state / "submission.json").exists()
+        assert c.post("/submit", json=req).json() == {"state": "passed"}
+        assert c.post("/submit", json=req).status_code == 409
+        for f in [state / "submission.json", state / "receipt.json"]:
+            s = f.read_text()
+            assert not any(word in s for word in [token, pwd, bearer, "untrusted"])
+            assert json.loads(s)["reviewer"] == actor
+    with sqlite3.connect(state / "test.db") as db:
+        events = db.execute(
+            "select action,actor from audit_log where action like 'review.%' order by created_at"
+        ).fetchall()
+        assert events == [("review.fields_patched", actor), ("review.passed", actor)]
+        assert db.execute("select reviewer from corrections").fetchall() == [(actor,)]
+        db.execute("update users set session_epoch=session_epoch+1")
+    receipt = state / "receipt.json"
+    saved = receipt.read_bytes()
+    receipt.unlink()
+    with connect() as c:
+        assert not receipt.exists()
+        c.headers["Authorization"] = "Bearer " + bearer
+        assert c.get("/case").status_code == 401
+        assert c.post("/resume", json={}).status_code == 401
+        c.headers["Authorization"] = (
+            "Bearer " + c.post("/login", json={"password": pwd}).json()["access_token"]
+        )
+        assert c.post("/resume", json={}).json() == {"state": "passed"}
+        assert receipt.read_bytes() == saved

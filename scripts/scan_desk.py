@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 from contextlib import asynccontextmanager
@@ -16,9 +17,10 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 from httpx import ASGITransport, AsyncClient
-from pydantic import BaseModel, Field, StrictBool
+from pydantic import BaseModel, EmailStr, Field, StrictBool, TypeAdapter
 from sqlalchemy import select
 
+from scripts import scan_desk_auth
 from app.verification.scan import digest
 from app.verification.scan_validation import decode, normalize
 
@@ -31,7 +33,7 @@ class Answer(BaseModel):
 
 class Submission(BaseModel):
     case: str
-    reviewer: str = Field(pattern=r"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,31}$")
+    reviewer: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,31}$")
     ack: StrictBool
     items: list[Answer]
 
@@ -107,10 +109,15 @@ def read_case(folder):
         ):
             raise ValueError("correction mode needs one line and a boolean flag")
         case["correction_only"] = conf["correction_only"]
+    if "login_email" in conf:
+        email = TypeAdapter(EmailStr).validate_python(conf["login_email"])
+        if len(email) > 32:
+            raise ValueError("local account exceeds review column length")
+        case["login_email"] = email
     return case, im, raw
 
 
-async def prepare(case, raw):
+async def prepare(case, raw, owner=None):
     from app.db import session_factory
     from app.models import Transaction, FileRecord
     from app.storage import get_storage
@@ -122,11 +129,15 @@ async def prepare(case, raw):
         if found:
             if found.document_meta != {"scan_case": case["case"]}:
                 raise RuntimeError("case mismatch")
+            txn = await s.get(Transaction, found.transaction_id)
+            if txn.purpose != "test" or txn.initiator_user_id != owner:
+                raise RuntimeError("test owner mismatch")
             return fid
         txn = Transaction(
             tenant_id="default",
             skill_code="scan_lines",
             purpose="test",
+            initiator_user_id=owner,
             status=pending,
             execution_snapshot={"package": {}},
         )
@@ -151,14 +162,18 @@ async def prepare(case, raw):
     return fid
 
 
-async def reconcile(client, fid, request):
+async def reconcile(client, fid, request, headers=None):
     """Recover from interruption after any committed IDP endpoint, without duplicate edits."""
     from app.db import session_factory
     from app.models import FileRecord, Correction, AuditLog, Transaction
 
     url = "/api/v1/review/" + fid
     who = request["reviewer"]
-    headers = {"X-User": who}
+    if request.get("account_id"):
+        if not headers or "Authorization" not in headers:
+            raise RuntimeError("authenticated session required")
+    else:
+        headers = {"X-User": who}
     values = {f"line_{d['index']}": d["after"] or d["before"] for d in request["decisions"]}
     edits = [
         dict(field=f"line_{d['index']}", value=d["after"])
@@ -206,7 +221,32 @@ async def reconcile(client, fid, request):
             or {(x.field, x.old_value, x.new_value, x.reviewer) for x in changes} != expected
         ):
             raise RuntimeError("IDP review readback mismatch")
+        extra = {}
+        if request.get("account_id"):
+            patches = [
+                event
+                for event in await s.scalars(
+                    select(AuditLog).where(
+                        AuditLog.action == "review.fields_patched",
+                        AuditLog.tenant_id == txn.tenant_id,
+                    )
+                )
+                if event.detail.get("file_id") == fid
+            ]
+            if (
+                txn.initiator_user_id != request["account_id"]
+                or f.locked_by is not None
+                or f.locked_at is not None
+                or len(patches) != int(bool(edits))
+                or any(
+                    e.actor != who or set(e.detail["fields"]) != {x["field"] for x in edits}
+                    for e in patches
+                )
+            ):
+                raise RuntimeError("authenticated audit mismatch")
+            extra["field_audit_ids"] = [e.id for e in patches]
         return dict(
+            **extra,
             file_id=fid,
             transaction_id=txn.id,
             status=verdict,
@@ -232,18 +272,23 @@ def desk(folder, root, port):
         stamp.write_text(case["case"])
     if stamp.read_text() != case["case"]:
         raise ValueError("use a separate directory for each batch")
-    isolate(root)
+    email = case.get("login_email")
+    isolate(root, authenticated=bool(email))
     from app.main import create_app
 
     record = root / "submission.json"
     receipt = root / "receipt.json"
     host = f"127.0.0.1:{port}"
 
-    async def finish(client, fid):
+    guard = asyncio.Lock()
+
+    async def finish(client, fid, headers=None):
         req = json.loads(record.read_bytes())
         if req["case"] != case["case"]:
             raise RuntimeError("submission mismatch")
-        verified = await reconcile(client, fid, req)
+        if email and (req.get("account_id") != app.state.owner or req["reviewer"] != email):
+            raise RuntimeError("unable to bind authenticated decision to this operator")
+        verified = await reconcile(client, fid, req, headers)
         data = dict(**req, idp=verified, submission_sha256=digest(record.read_bytes()))
         write_once(receipt, data)
         return verified
@@ -256,12 +301,15 @@ def desk(folder, root, port):
             AsyncClient(transport=ASGITransport(app=api), base_url="http://test") as client,
         ):
             app.state.client = client
-            app.state.fid = await prepare(case, raw)
-            if record.exists() and not receipt.exists():
+            app.state.owner = await scan_desk_auth.provision(root, host, email) if email else None
+            app.state.fid = await prepare(case, raw, app.state.owner)
+            if not email and record.exists() and not receipt.exists():
                 await finish(client, app.state.fid)
             yield
 
     app = FastAPI(lifespan=lifespan, openapi_url=None)
+
+    scan_desk_auth.add_routes(app, root, email)
 
     @app.middleware("http")
     async def restrict(request: Request, call_next):
@@ -271,10 +319,22 @@ def desk(folder, root, port):
             and (h.get("origin") != "http://" + host or h.get("content-type") != "application/json")
         ):
             return Response(status_code=403)
+        request.state.review_headers = None
+        if email and request.url.path not in (
+            "/",
+            "/session",
+            "/login",
+            "/activate",
+            "/favicon.ico",
+        ):
+            try:
+                request.state.review_headers = await scan_desk_auth.authorize(request, email)
+            except HTTPException as exc:
+                return Response(status_code=exc.status_code, headers={"Cache-Control": "no-store"})
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
+            "default-src 'self'; img-src 'self' blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
         )
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
@@ -312,8 +372,14 @@ def desk(folder, root, port):
         return Response(content=output.getvalue(), media_type="image/png")
 
     @app.post("/submit")
-    async def submit(body: Submission):
+    async def submit(body: Submission, request: Request):
+        if bool(email) == bool(body.reviewer):
+            raise HTTPException(422, "请使用当前登录身份" if email else "请填写复核人")
         decisions = check(case, body)
+        async with guard:
+            return await save(body, decisions, request.state.review_headers)
+
+    async def save(body, decisions, headers):
         try:
             write_once(
                 record,
@@ -321,7 +387,8 @@ def desk(folder, root, port):
                     case=case["case"],
                     source_sha256=case["source_sha256"],
                     ocr_sha256=case["ocr_sha256"],
-                    reviewer=body.reviewer,
+                    reviewer=email or body.reviewer,
+                    **({"account_id": app.state.owner} if email else {}),
                     decisions=decisions,
                     ack=body.ack,
                     submitted_at=datetime.now(timezone.utc).isoformat(),
@@ -329,8 +396,16 @@ def desk(folder, root, port):
             )
         except FileExistsError:
             raise HTTPException(409, "本批已提交，请刷新查看")
-        verified = await finish(app.state.client, app.state.fid)
+        verified = await finish(app.state.client, app.state.fid, headers)
         return {"state": verified["status"]}
+
+    @app.post("/resume")
+    async def resume(request: Request):
+        async with guard:
+            if not email or not record.exists() or receipt.exists():
+                raise HTTPException(409, "没有待回读的提交")
+            verified = await finish(app.state.client, app.state.fid, request.state.review_headers)
+            return {"state": verified["status"]}
 
     return app
 
