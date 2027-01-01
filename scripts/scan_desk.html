@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IDP · 票据原图复核</title>
+<style>
+*{box-sizing:border-box}
+body{font:16px/1.6 system-ui,sans-serif;background:#f3f5f7;color:#162e43;margin:0}
+main{max-width:850px;margin:auto;padding:28px 16px 48px}
+header{display:flex;justify-content:space-between;align-items:center}
+h1{margin:10px 0 4px;font-size:28px}h2{font-size:16px;margin:0 0 12px}
+a,b{color:#006e6a}p{margin:0 0 14px}small,#credit{color:#465f6e;font-size:14px;overflow-wrap:anywhere}
+section,footer{padding:18px 22px;background:white;border:1px solid #d9e1e8;border-radius:14px;margin:16px 0}
+img{max-width:100%;max-height:140px;display:block;margin:auto}
+figure{background:#f4f6f9;margin:0 0 12px;padding:10px;border-radius:6px}
+code{display:block;font:18px/1.45 ui-monospace,monospace;margin-bottom:10px;white-space:pre-wrap;overflow-wrap:anywhere}
+label{display:inline-flex;align-items:center;gap:6px;margin:4px 16px 4px 0;cursor:pointer}
+input{accent-color:#006e6a;font:inherit;min-height:18px;min-width:18px}
+input[type=text]{padding:8px;border-radius:5px;border:1px solid #8294a2;width:100%}
+button{font:inherit;padding:10px 22px;border:0;border-radius:8px;color:#fff;background:#006e6a;cursor:pointer}
+button:disabled{background:#647986;cursor:wait}#msg{color:#923820}
+footer>label{display:flex;margin:12px 0}#done{padding:20px;background:#e0f5ec}
+</style>
+<main>
+<header><b>IDP　/　S5 本机验证</b><a target="_blank" rel="noopener" href="/image/-1">打开整张原图 ↗</a></header>
+<h1>票据原图复核</h1>
+<p id="credit"></p>
+<p id="done" hidden role="status"></p>
+<form hidden>
+<p>请按原图逐字核对，包括大小写和标点。看不清时可以标记“无法辨认”。只核对下列选区，不确认整张票据。</p>
+<div id="lines"></div>
+<footer>
+<label for="name">复核人代号</label>
+<input type="text" id="name" required maxlength="32" placeholder="使用英文字母或数字" pattern="[a-zA-Z0-9_\-][a-zA-Z0-9_.\-]{0,31}" autocomplete="off">
+<label><input type="checkbox" required id="ack">我本人已对照原图逐项核对，同意将代号和决定保存在私有研发记录中。</label>
+<p><small>本批只能提交一次。任一项无法辨认将退回本批。提交后会显示核对结果。</small></p>
+<button>提交复核</button>
+</footer>
+</form>
+<p id="msg" role="alert"></p>
+</main>
+<script>
+const get = id => document.getElementById(id)
+const form = document.querySelector('form')
+const button = document.querySelector('button')
+const node = (parent, tag, text) => {
+  const el = document.createElement(tag)
+  if (text != null) el.textContent = text
+  parent.append(el)
+  return el
+}
+function display(state) {
+  form.hidden = true
+  get('done').hidden = false
+  get('done').textContent = ({
+    passed: '核对已完成，选区复核通过。IDP 已回读确认，可关闭本页。',
+    rejected: '已记录无法辨认的选区，本批已退回。可关闭本页。',
+    syncing: '已保存提交，正在等待 IDP 回读。请稍后刷新，如仍未完成，请告知维护人。'
+  })[state] || '状态未知，请联系维护人。'
+  window.scrollTo(0,0)
+}
+async function start() {
+  const res=await fetch('/case')
+  if (!res.ok) throw Error()
+  const data=await res.json()
+  get('credit').textContent = data.credit
+  if (data.state !== 'open') return display(data.state)
+  const items=data.lines.map((line,n)=>{
+    const section=node(get('lines'),'section')
+    node(section,'h2',(n+1)+' / '+data.lines.length+'　'+line.label)
+    const image=node(node(section,'figure'),'img')
+    image.alt='原图选区 '+(n+1)
+    image.src='/image/'+line.index
+    node(section,'small','首次识别')
+    node(section,'code',line.text)
+    const options=node(section,'div')
+    const edit=node(section,'input')
+    Object.assign(edit,{type:'text',maxLength:512,hidden:true,value:line.text,spellcheck:false})
+    edit.setAttribute('aria-label','修正后的'+line.label)
+    for (const [key,text] of [['keep','核对无误'],['edit','修改'],['unknown','无法辨认']]) {
+      const label=node(options,'label')
+      const input=node(label,'input')
+      Object.assign(input,{type:'radio',name:'f'+n,value:key,required:true})
+      label.append(text)
+      input.onchange=()=>{
+        edit.hidden=key!=='edit'
+        edit.required=!edit.hidden
+        if (!edit.hidden) edit.focus()
+      }
+    }
+    return ()=>{
+      const choice=form.elements['f'+n].value
+      const value=choice==='keep'?line.text:choice==='edit'?edit.value.trim():''
+      if (choice==='edit' && (!value || value===line.text)){
+        edit.focus()
+        throw new Error('第 '+(n+1)+' 项需要填写修改后的文字')
+      }
+      return {index:line.index,choice,value}
+    }
+  })
+  form.hidden=false
+  form.onsubmit=async e=>{
+    e.preventDefault()
+    button.disabled=true
+    get('msg').textContent=''
+    try{
+      const body={case:data.case,reviewer:get('name').value,ack:get('ack').checked,items:items.map(fn=>fn())}
+      const result=await fetch('/submit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})
+      if(!result.ok){
+        if(result.status===409 || result.status===422) {
+          const problem=await result.json()
+          if(typeof problem.detail==='string')throw Error(problem.detail)
+        }
+        throw Error('回读暂未完成，请刷新查看状态并告知维护人。')
+      }
+      display((await result.json()).state)
+    } catch(error) {get('msg').textContent=error.message}
+    finally {button.disabled=false}
+  }
+}
+start().catch(()=>{get('msg').textContent='读取失败，请检查本机复核服务。'})
+</script>
+</html>
